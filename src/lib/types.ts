@@ -1,0 +1,109 @@
+// Tipi condivisi tra client e server (nessuna dipendenza, importabili ovunque).
+
+export type Engine = "groq" | "gemini";
+
+export type AsrProvider = "auto" | "groq" | "gemini";
+
+/** Word con timing in millisecondi (relativi all'inizio del file audio). */
+export interface Word {
+  w: string;
+  s: number;
+  e: number;
+}
+
+export interface Cue {
+  id: number;
+  start: number;
+  end: number;
+  /** Testo nella lingua originale (quando il motore lo restituisce). */
+  original?: string;
+  /** Testo tradotto: è questo che viene doppiato e sottotitolato. */
+  text: string;
+  words?: Word[];
+  /** Durata (ms) dell'audio generato per il doppiaggio. */
+  ttsMs?: number;
+}
+
+export interface Transcript {
+  language?: string;
+  segments: Cue[];
+}
+
+export interface VoiceOption {
+  id: string;
+  name: string;
+  gender: string;
+  locale: string;
+  friendly: string;
+  tags: string[];
+}
+
+export type JobStage =
+  | "queued"
+  | "extract"
+  | "transcribe"
+  | "translate"
+  | "tts"
+  | "mix"
+  | "done"
+  | "error";
+
+export interface JobError {
+  stage: JobStage;
+  code: string;
+  message: string;
+}
+
+export interface JobResults {
+  videoMp3?: { url: string; size: number; name: string };
+  srt?: { url: string; size: number; name: string };
+  videoFull?: { url: string; size: number; name: string };
+  zip?: { url: string; size: number; name: string };
+}
+
+/** Metadati di un job di doppiaggio, salvati su Firestore. */
+export interface Job {
+  id: string;
+  title: string;
+  createdAt: number;
+  updatedAt: number;
+  sourceSize: number;
+  sourceKind: "file" | "url";
+  durationMs: number;
+  stage: JobStage;
+  progress: number;
+  note?: string;
+  sourceLanguage?: string;
+  asr: AsrProvider;
+  translate: Engine | "auto";
+  voice: string;
+  duckDb: number;
+  originalVolume: number;
+  tracks: "auto" | "dual";
+  cues: number;
+  error?: JobError;
+  results?: JobResults;
+  /** token segreto per leggere/cancellare il job senza account. */
+  ownerToken?: string;
+  deletedAt?: number;
+}
+
+export const STAGES: { id: JobStage; label: string }[] = [
+  { id: "extract", label: "Estrazione audio" },
+  { id: "transcribe", label: "Riconoscimento voce" },
+  { id: "translate", label: "Traduzione" },
+  { id: "tts", label: "Sintesi vocale" },
+  { id: "mix", label: "Mix e mux" },
+];
+
+export const GROQ_WHISPER = "whisper-large-v3-turbo";
+export const GEMINI_ASR = "gemini-2.5-flash";
+export const GROQ_TRANSLATE = "llama-3.3-70b-versatile";
+export const GEMINI_TRANSLATE = "gemini-2.5-flash";
+
+export const GROQ_URL = "https://api.groq.com/openai/v1";
+export const GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta";
+
+/** Lingua di destinazione del doppiaggio. */
+export const TARGET_LOCALE = "it-IT";
+export const TARGET_LANG_NAME = "italiano";

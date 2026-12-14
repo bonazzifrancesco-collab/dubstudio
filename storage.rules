@@ -1,0 +1,14 @@
+rules_version = '2';
+
+// Firebase Storage NON è usato dall'app di default: i video doppiati restano
+// nel browser (IndexedDB) per evitare il piano a pagamento (Blaze) richiesto
+// dallo Storage di Firebase. Se in futuro vuoi salvare i video nel cloud,
+// attiva Storage e usa queste regole (file leggibili con link non indovinabile).
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /jobs/{jobId}/{file} {
+      allow read: if true;
+      allow write: if request.resource.size < 200 * 1024 * 1024;
+    }
+  }
+}

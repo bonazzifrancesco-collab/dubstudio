@@ -1,0 +1,405 @@
+"use client";
+
+import Link from "next/link";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { voiceCacheGet, voiceCacheSet } from "@/lib/cueStore";
+import { loadKeys, saveKeys, type Keys } from "@/lib/keys";
+import { startJob } from "@/lib/runner";
+import type { VoiceOption } from "@/lib/types";
+
+const VOICE_FALLBACK: VoiceOption[] = [
+  { id: "it-IT-DiegoNeural", name: "Diego", gender: "Male", locale: "it-IT", friendly: "Diego (uomo)", tags: [] },
+  { id: "it-IT-IsabellaNeural", name: "Isabella", gender: "Female", locale: "it-IT", friendly: "Isabella (donna)", tags: [] },
+  { id: "it-IT-ElsaNeural", name: "Elsa", gender: "Female", locale: "it-IT", friendly: "Elsa (donna)", tags: [] },
+  { id: "it-IT-GianniNeural", name: "Gianni", gender: "Male", locale: "it-IT", friendly: "Gianni (uomo)", tags: [] },
+];
+
+const MAX_MB = 350;
+
+function humanSize(bytes: number) {
+  if (bytes > 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
+  if (bytes > 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+export default function Home() {
+  const [voices, setVoices] = useState<VoiceOption[]>(VOICE_FALLBACK);
+  const [voice, setVoice] = useState("it-IT-DiegoNeural");
+  const [duckDb, setDuckDb] = useState(14);
+  const [originalVolume, setOriginalVolume] = useState(0);
+  const [file, setFile] = useState<File | null>(null);
+  const [url, setUrl] = useState("");
+  const [fetching, setFetching] = useState(false);
+  const [keys, setKeys] = useState<Keys>({ groq: "", gemini: "" });
+  const [keysOpen, setKeysOpen] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [checkMsg, setCheckMsg] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [jobId, setJobId] = useState("");
+  const [dragging, setDragging] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    setVoice(localStorage.getItem("dubstudio.voice") || "it-IT-DiegoNeural");
+    setDuckDb(Number(localStorage.getItem("dubstudio.duck") ?? 14));
+    setOriginalVolume(Number(localStorage.getItem("dubstudio.orig") ?? 0));
+    const cached = voiceCacheGet();
+    if (cached?.length) setVoices(cached);
+    void fetch("/api/voices")
+      .then((r) => r.json())
+      .then((d: { voices?: VoiceOption[] }) => {
+        if (d.voices?.length) {
+          setVoices(d.voices);
+          voiceCacheSet(d.voices);
+        }
+      })
+      .catch(() => {});
+    void loadKeys().then(setKeys);
+  }, []);
+
+  const pickFile = useCallback((f: File | null) => {
+    setError("");
+    if (!f) return;
+    if (f.size > MAX_MB * 1024 * 1024) {
+      setError(`File troppo grande (${humanSize(f.size)}): il limite consigliato è ${MAX_MB} MB.`);
+      return;
+    }
+    setFile(f);
+    setJobId("");
+  }, []);
+
+  async function loadFromUrl() {
+    setError("");
+    const raw = url.trim();
+    if (!raw) return;
+    setFetching(true);
+    try {
+      // 1) ultimo tentativo: accesso diretto (se il server espone i CORS)
+      let res = await fetch(raw, { mode: "cors" }).catch(() => null);
+      // 2) proxy dell'app (link senza CORS, es. altervista)
+      if (!res || !res.ok) res = await fetch(`/api/proxy?url=${encodeURIComponent(raw)}`);
+      if (!res || !res.ok) {
+        const data = res ? ((await res.json().catch(() => ({}))) as { error?: string }) : { error: "link non raggiungibile" };
+        throw new Error(data.error || `HTTP ${res?.status}`);
+      }
+      const type = res.headers.get("content-type") || "video/mp4";
+      if (!/^(video|audio|application\/octet-stream)/i.test(type)) throw new Error(`il link non è un file audio/video (${type})`);
+      const blob = await res.blob();
+      if (blob.size > MAX_MB * 1024 * 1024) throw new Error(`il video è troppo grande (${humanSize(blob.size)})`);
+      const name = decodeURIComponent(new URL(raw, location.origin).pathname.split("/").pop() || "video.mp4");
+      pickFile(new File([blob], name.includes(".") ? name : `${name}.mp4`, { type }));
+    } catch (e) {
+      setError(
+        `Non riesco a scaricare il link: ${(e as Error).message}. Scarica il file e caricalo con "Scegli file".`,
+      );
+    } finally {
+      setFetching(false);
+    }
+  }
+
+  async function checkKeys() {
+    setChecking(true);
+    setCheckMsg({});
+    try {
+      const res = await fetch("/api/keys/check", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ keys }),
+      });
+      const data = (await res.json()) as { results?: { engine: string; message: string }[] };
+      const map: Record<string, string> = {};
+      for (const r of data.results || []) map[r.engine] = r.message;
+      setCheckMsg(map);
+    } catch (e) {
+      setCheckMsg({ groq: (e as Error).message, gemini: "" });
+    } finally {
+      setChecking(false);
+    }
+  }
+
+  async function persistKeys() {
+    try {
+      await saveKeys(keys);
+      setError("");
+      await checkKeys();
+    } catch (e) {
+      setError(`Chiavi salvate solo su questo browser: ${(e as Error).message}`);
+    }
+  }
+
+  async function go(dubbed: boolean) {
+    setError("");
+    if (!file) {
+      setError("Scegli un video (o incolla un link pubblico) prima di avviare.");
+      return;
+    }
+    if (!keys.groq && !keys.gemini) {
+      setKeysOpen(true);
+      setError("Serve una chiave gratuita Groq o Gemini per trascrivere e tradurre: inseriscila in Impostazioni AI.");
+      return;
+    }
+    setBusy(true);
+    try {
+      localStorage.setItem("dubstudio.voice", voice);
+      localStorage.setItem("dubstudio.duck", String(duckDb));
+      localStorage.setItem("dubstudio.orig", String(originalVolume));
+      const id = await startJob({
+        file,
+        title: file.name,
+        voice,
+        duckDb,
+        originalVolume,
+        tracks: "auto",
+        keys,
+        dubbed,
+      });
+      setJobId(id);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      <section className="rounded-2xl border border-zinc-800 bg-gradient-to-br from-zinc-900 to-zinc-950 p-6">
+        <h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">
+          Doppiaggio in italiano + sottotitoli <span className="text-sky-400">gratis</span>
+        </h1>
+        <p className="mt-2 max-w-3xl text-sm text-zinc-400">
+          Carica un video (o incolla il link pubblico) e ottieni lo stesso video con la voce italiana, mantenendo
+          musiche ed effetti sonori originali, più il file SRT dei sottotitoli italiani. Tutto nel tuo browser, con
+          servizi gratuiti (Edge Neural Voice, Groq/Gemini free tier).
+        </p>
+      </section>
+
+      <div className="grid gap-6 lg:grid-cols-[1.4fr_1fr]">
+        <section className="space-y-4 rounded-2xl border border-zinc-800 bg-zinc-900/50 p-5">
+          <h2 className="text-sm font-semibold uppercase tracking-wide text-zinc-400">1. Video</h2>
+
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragging(true);
+            }}
+            onDragLeave={() => setDragging(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragging(false);
+              pickFile(e.dataTransfer.files?.[0] || null);
+            }}
+            onClick={() => inputRef.current?.click()}
+            role="button"
+            tabIndex={0}
+            onKeyDown={(e) => e.key === "Enter" && inputRef.current?.click()}
+            className={`cursor-pointer rounded-xl border-2 border-dashed p-8 text-center transition ${
+              dragging ? "border-sky-400 bg-sky-400/5" : "border-zinc-700 hover:border-zinc-500"
+            }`}
+          >
+            <input
+              ref={inputRef}
+              type="file"
+              accept="video/*,audio/*,.mp4,.mov,.webm,.mkv,.mp3,.m4a,.wav"
+              className="hidden"
+              onChange={(e) => pickFile(e.target.files?.[0] || null)}
+            />
+            {file ? (
+              <div className="space-y-1">
+                <div className="font-medium text-zinc-100">{file.name}</div>
+                <div className="text-xs text-zinc-400">
+                  {humanSize(file.size)} — {file.type || "tipo sconosciuto"} · clicca per cambiare
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-1">
+                <div className="text-3xl">🎬</div>
+                <div className="font-medium">Trascina qui un video o clicca per sceglierlo</div>
+                <div className="text-xs text-zinc-400">MP4 consigliato (H.264/AAC). Max {MAX_MB} MB.</div>
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <input
+              value={url}
+              onChange={(e) => setUrl(e.target.value)}
+              placeholder="…oppure incolla il link pubblico di un video (es. https://sito.org/video.mp4)"
+              className="min-w-0 flex-1 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm outline-none focus:border-sky-500"
+            />
+            <button
+              type="button"
+              onClick={loadFromUrl}
+              disabled={fetching || !url.trim()}
+              className="rounded-lg border border-zinc-700 px-4 py-2 text-sm font-medium hover:bg-zinc-800 disabled:opacity-50"
+            >
+              {fetching ? "Scarico…" : "Usa link"}
+            </button>
+          </div>
+          <p className="text-xs text-zinc-500">
+            Il link deve puntare direttamente a un file video/audio pubblico (mp4, webm, mp3…). I link YouTube/TikTok
+            non sono supportati (servirebbe un downloader, vietato dai loro termini).
+          </p>
+        </section>
+
+        <section className="space-y-4 rounded-2xl border border-zinc-800 bg-zinc-900/50 p-5">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-semibold uppercase tracking-wide text-zinc-400">2. Impostazioni</h2>
+            <Link href="/history" className="text-xs text-sky-400 hover:underline">
+              Storico →
+            </Link>
+          </div>
+
+          <label className="block space-y-1">
+            <span className="text-sm text-zinc-300">Voce italiana</span>
+            <select
+              value={voice}
+              onChange={(e) => setVoice(e.target.value)}
+              className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm outline-none focus:border-sky-500"
+            >
+              {voices.map((v) => (
+                <option key={v.id} value={v.id}>
+                  {v.friendly}
+                  {v.locale !== "it-IT" ? ` — ${v.locale}` : ""}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="block space-y-1">
+            <span className="text-sm text-zinc-300">Abbassamento musica/effetti durante la voce: {duckDb} dB</span>
+            <input
+              type="range"
+              min={0}
+              max={30}
+              value={duckDb}
+              onChange={(e) => setDuckDb(Number(e.target.value))}
+              className="w-full accent-sky-500"
+            />
+            <span className="text-xs text-zinc-500">Più alto = la voce si sente meglio, ma abbassa di più musiche ed effetti.</span>
+          </label>
+
+          <label className="block space-y-1">
+            <span className="text-sm text-zinc-300">Volume traccia originale: {originalVolume > 0 ? "+" : ""}{originalVolume} dB</span>
+            <input
+              type="range"
+              min={-10}
+              max={10}
+              value={originalVolume}
+              onChange={(e) => setOriginalVolume(Number(e.target.value))}
+              className="w-full accent-sky-500"
+            />
+          </label>
+
+          <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3">
+            <button
+              type="button"
+              onClick={() => setKeysOpen((v) => !v)}
+              className="flex w-full items-center justify-between text-sm font-medium"
+            >
+              <span>
+                Impostazioni AI (chiavi gratuite){" "}
+                <span className={keys.groq || keys.gemini ? "text-emerald-400" : "text-amber-400"}>
+                  {keys.groq || keys.gemini ? "✓ configurate" : "da configurare"}
+                </span>
+              </span>
+              <span className="text-zinc-500">{keysOpen ? "▲" : "▼"}</span>
+            </button>
+            {keysOpen && (
+              <div className="mt-3 space-y-3 text-sm">
+                <p className="text-xs text-zinc-400">
+                  Le chiavi restano sul tuo dispositivo (localStorage/Firestore, mai nel codice). Prendi una chiave
+                  gratuita su{" "}
+                  <a className="text-sky-400 hover:underline" href="https://console.groq.com/keys" target="_blank" rel="noreferrer">
+                    console.groq.com/keys
+                  </a>{" "}
+                  e/o{" "}
+                  <a className="text-sky-400 hover:underline" href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer">
+                    aistudio.google.com/apikey
+                  </a>
+                  .
+                </p>
+                <label className="block space-y-1">
+                  <span className="text-zinc-300">Groq API key (Whisper + traduzione)</span>
+                  <input
+                    type="password"
+                    value={keys.groq}
+                    onChange={(e) => setKeys({ ...keys, groq: e.target.value.trim() })}
+                    placeholder="gsk_…"
+                    className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-xs outline-none focus:border-sky-500"
+                  />
+                  {checkMsg.groq && <span className="text-xs text-zinc-400">{checkMsg.groq}</span>}
+                </label>
+                <label className="block space-y-1">
+                  <span className="text-zinc-300">Gemini API key (fallback)</span>
+                  <input
+                    type="password"
+                    value={keys.gemini}
+                    onChange={(e) => setKeys({ ...keys, gemini: e.target.value.trim() })}
+                    placeholder="AIza…"
+                    className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-xs outline-none focus:border-sky-500"
+                  />
+                  {checkMsg.gemini && <span className="text-xs text-zinc-400">{checkMsg.gemini}</span>}
+                </label>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={persistKeys}
+                    disabled={checking}
+                    className="rounded-lg bg-zinc-100 px-3 py-1.5 text-xs font-semibold text-zinc-900 hover:bg-white disabled:opacity-50"
+                  >
+                    {checking ? "Verifico…" : "Salva e verifica"}
+                  </button>
+                  <span className="self-center text-xs text-zinc-500">I motori si alternano in automatico (fallback).</span>
+                </div>
+              </div>
+            )}
+          </div>
+        </section>
+      </div>
+
+      <section className="space-y-3 rounded-2xl border border-zinc-800 bg-zinc-900/50 p-5">
+        <h2 className="text-sm font-semibold uppercase tracking-wide text-zinc-400">3. Avvia</h2>
+        {error && <div className="rounded-lg border border-red-900 bg-red-950/50 p-3 text-sm text-red-200">{error}</div>}
+        <div className="flex flex-wrap gap-3">
+          <button
+            type="button"
+            onClick={() => go(true)}
+            disabled={busy}
+            className="rounded-xl bg-gradient-to-r from-sky-500 to-indigo-500 px-5 py-2.5 text-sm font-semibold text-white shadow-lg shadow-sky-900/40 hover:brightness-110 disabled:opacity-50"
+          >
+            {busy ? "Avvio…" : "Doppia in italiano + SRT"}
+          </button>
+          <button
+            type="button"
+            onClick={() => go(false)}
+            disabled={busy}
+            className="rounded-xl border border-zinc-700 px-5 py-2.5 text-sm font-semibold hover:bg-zinc-800 disabled:opacity-50"
+          >
+            Solo sottotitoli SRT
+          </button>
+        </div>
+        {jobId && (
+          <div className="rounded-xl border border-emerald-900 bg-emerald-950/40 p-4 text-sm">
+            <div className="font-medium text-emerald-200">Lavoro avviato.</div>
+            <p className="mt-1 text-xs text-emerald-100/70">
+              L&apos;elaborazione avviene in questa scheda: lasciala aperta. Segui l&apos;avanzamento e scarica i file
+              nello Storico.
+            </p>
+            <Link
+              href={`/history?job=${jobId}`}
+              className="mt-2 inline-block rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-emerald-950 hover:bg-emerald-400"
+            >
+              Apri il lavoro →
+            </Link>
+          </div>
+        )}
+        <p className="text-xs text-zinc-500">
+          Tempi indicativi: 1 minuto di video ≈ 1–3 minuti di elaborazione (la prima volta il browser scarica il motore
+          video, ~32 MB).
+        </p>
+      </section>
+    </div>
+  );
+}

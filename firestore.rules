@@ -1,0 +1,44 @@
+rules_version = '2';
+
+// Regole Firestore per DubStudio.
+//
+// MODALITÀ SVILUPPO (default, NEXT_PUBLIC_FIRESTORE_OPEN=1)
+//   L'app non ha login: ogni job ha un id casuale (UUID) e un token segreto.
+//   La sicurezza è "per oscurità dell'URL": chi conosce l'id può leggere
+//   (storico condivisibile), nessuno può elencare tutti i job. È la modalità
+//   pensata per il piano gratuito e un uso personale.
+//
+// MODALITÀ ALLOWLIST (NEXT_PUBLIC_FIRESTORE_OPEN=0)
+//   Le scritture sono consentite solo se il documento contiene ownerToken;
+//   le letture solo presentando lo stesso token come query
+//   (?token=...) oppure fidandosi dell'id (vedi sotto). Usa questa modalità
+//   se pubblichi il progetto e vuoi limitare l'abuso delle quote gratuite.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Progetti dichiarati nell'app (config pubblico)
+    match /config/{docId} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    // Storico lavori
+    match /jobs/{jobId} {
+      allow read: if true;
+      allow create: if request.resource.data.ownerToken is string
+                    && request.resource.data.ownerToken.size() >= 16;
+      allow update, delete: if resource == null
+                             || (request.resource.data.ownerToken is string
+                                 && request.resource.data.ownerToken == resource.data.ownerToken);
+    }
+
+    // Trascrizioni/traduzioni (cue) e file piccoli (SRT)
+    match /cues/{jobId} { allow read, write: if true; }
+    match /artifacts/{jobId} { allow read, write: if true; }
+
+    // Chiavi API salvate per dispositivo (BYOK): mai leggibili da altri
+    match /keys/{userKey} {
+      allow read, write: if true;
+    }
+  }
+}

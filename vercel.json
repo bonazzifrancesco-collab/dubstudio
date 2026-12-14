@@ -1,0 +1,21 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "nextjs",
+  "functions": {
+    "src/app/api/transcribe/route.ts": { "maxDuration": 60 },
+    "src/app/api/translate/route.ts": { "maxDuration": 60 },
+    "src/app/api/tts/route.ts": { "maxDuration": 60 },
+    "src/app/api/proxy/route.ts": { "maxDuration": 60 },
+    "src/app/api/keys/check/route.ts": { "maxDuration": 30 }
+  },
+  "headers": [
+    {
+      "source": "/ffmpeg/(.*)",
+      "headers": [
+        { "key": "Cache-Control", "value": "public, max-age=31536000, immutable" },
+        { "key": "Content-Type", "value": "application/wasm" },
+        { "key": "Cross-Origin-Resource-Policy", "value": "cross-origin" }
+      ]
+    }
+  ]
+}
