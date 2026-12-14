@@ -38,7 +38,6 @@ export default function HistoryClient() {
   const [job, setJob] = useState<Job | null>(null);
   const [cues, setCues] = useState<Cue[]>([]);
   const [videoUrl, setVideoUrl] = useState("");
-  const [audioUrl, setAudioUrl] = useState("");
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [origFile, setOrigFile] = useState<File | null>(null);
@@ -63,11 +62,13 @@ export default function HistoryClient() {
       const previewSource = flags.videoMp3 ? `idb:${selected}/videoMp3` : res.videoMp3?.url;
       const vid = previewSource ? await previewUrl(previewSource).catch(() => null) : null;
       setVideoUrl(vid?.src || "");
-      setAudioUrl("");
     }
   }, [selected]);
 
   useEffect(() => {
+    // Caricamento dati dal client (IndexedDB/Firestore): stato esterno, non
+    // derivabile durante il render, quindi il setState qui Ã¨ legittimo.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     void refresh();
     const t = setInterval(() => {
       if (job?.stage && ["queued", "extract", "transcribe", "translate", "tts", "mix"].includes(job.stage)) void refresh();
@@ -135,7 +136,7 @@ export default function HistoryClient() {
     }
   }
 
-  const srtText = cues.length ? cues.map((c, i) => `${i + 1}\n${c.start} → ${c.end}\n${c.text}`).join("\n\n") : "";
+  const srtText = cues.length ? cues.map((c, i) => `${i + 1}\n${c.start} â†’ ${c.end}\n${c.text}`).join("\n\n") : "";
 
   return (
     <div className="space-y-6">
@@ -180,7 +181,7 @@ export default function HistoryClient() {
                   <div>
                     Stato:{" "}
                     <span className={job.stage === "error" ? "text-red-300" : job.stage === "done" ? "text-emerald-300" : "text-sky-300"}>
-                      {STAGE_LABEL[job.stage] || job.stage} {job.stage !== "done" && job.stage !== "error" ? `· ${job.progress}%` : ""}
+                      {STAGE_LABEL[job.stage] || job.stage} {job.stage !== "done" && job.stage !== "error" ? `Â· ${job.progress}%` : ""}
                     </span>
                   </div>
                   <div>Durata: {Math.round(job.durationMs / 1000)} s</div>
@@ -238,7 +239,7 @@ export default function HistoryClient() {
                 {(job.stage === "error" || job.note?.includes("riprovare")) && (
                   <div className="mt-3 rounded-lg border border-zinc-800 bg-zinc-950/60 p-3">
                     <p className="text-xs text-zinc-400">
-                      Riprendi: scegli lo stesso video originale per rifare solo sintesi, mix e mux (la trascrizione è già salvata).
+                      Riprendi: scegli lo stesso video originale per rifare solo sintesi, mix e mux (la trascrizione Ã¨ giÃ  salvata).
                     </p>
                     <div className="mt-2 flex items-center gap-2">
                       <input
@@ -254,7 +255,7 @@ export default function HistoryClient() {
                         disabled={busy}
                         className="rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-emerald-950 hover:bg-emerald-400 disabled:opacity-50"
                       >
-                        {busy ? "Elaboro…" : "Ricostruisci doppiaggio"}
+                        {busy ? "Elaboroâ€¦" : "Ricostruisci doppiaggio"}
                       </button>
                     </div>
                   </div>
@@ -317,10 +318,10 @@ export default function HistoryClient() {
 
               <p className="text-xs text-zinc-500">
                 I file restano in questo browser (IndexedDB: {humanSize(job.sourceSize)} di origine, risultati inclusi)
-                finché non elimini il lavoro. I sottotitoli possono essere copiati anche come testo qui sopra.
+                finchÃ© non elimini il lavoro. I sottotitoli possono essere copiati anche come testo qui sopra.
               </p>
               <p className="text-xs text-zinc-500">
-                Fasi: {STAGES.map((s) => s.label).join(" · ")}
+                Fasi: {STAGES.map((s) => s.label).join(" Â· ")}
               </p>
             </>
           )}

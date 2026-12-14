@@ -268,7 +268,8 @@ async function synthesizeOnce(ssml: string): Promise<Uint8Array> {
       done = true;
       if (timer) clearTimeout(timer);
       try {
-        isNode ? sock.terminate?.() : sock.close();
+        if (isNode) sock.terminate?.();
+        else sock.close();
       } catch {
         /* ignora */
       }

@@ -142,7 +142,7 @@ export async function updateJob(
   }
 }
 
-export async function deleteJob(id: string, ownerToken?: string): Promise<void> {
+export async function deleteJob(id: string): Promise<void> {
   writeLocal(readLocal().filter((j) => j.id !== id));
   if (storageEnabled) {
     try {

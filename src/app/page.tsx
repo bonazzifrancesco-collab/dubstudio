@@ -24,9 +24,11 @@ function humanSize(bytes: number) {
 
 export default function Home() {
   const [voices, setVoices] = useState<VoiceOption[]>(VOICE_FALLBACK);
-  const [voice, setVoice] = useState("it-IT-DiegoNeural");
-  const [duckDb, setDuckDb] = useState(14);
-  const [originalVolume, setOriginalVolume] = useState(0);
+  // Preferenze salvate sul dispositivo: lette al primo render lato client,
+  // così non servono setState dentro un effect. Su SSR restano i default.
+  const [voice, setVoice] = useState(() => (typeof window === "undefined" ? "it-IT-DiegoNeural" : localStorage.getItem("dubstudio.voice") || "it-IT-DiegoNeural"));
+  const [duckDb, setDuckDb] = useState(() => (typeof window === "undefined" ? 14 : Number(localStorage.getItem("dubstudio.duck") ?? 14)));
+  const [originalVolume, setOriginalVolume] = useState(() => (typeof window === "undefined" ? 0 : Number(localStorage.getItem("dubstudio.orig") ?? 0)));
   const [file, setFile] = useState<File | null>(null);
   const [url, setUrl] = useState("");
   const [fetching, setFetching] = useState(false);
@@ -41,11 +43,15 @@ export default function Home() {
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    setVoice(localStorage.getItem("dubstudio.voice") || "it-IT-DiegoNeural");
-    setDuckDb(Number(localStorage.getItem("dubstudio.duck") ?? 14));
-    setOriginalVolume(Number(localStorage.getItem("dubstudio.orig") ?? 0));
     const cached = voiceCacheGet();
-    if (cached?.length) setVoices(cached);
+    if (!cached?.length) return;
+    // Il cache delle voci è stato letto dal client dopo l'idratazione: è uno
+    // stato esterno (localStorage), quindi il setState qui è legittimo.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setVoices(cached);
+  }, []);
+
+  useEffect(() => {
     void fetch("/api/voices")
       .then((r) => r.json())
       .then((d: { voices?: VoiceOption[] }) => {
