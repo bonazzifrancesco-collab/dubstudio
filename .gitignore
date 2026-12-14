@@ -49,3 +49,9 @@ t-split.mjs
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# segreti locali (le chiavi API non vanno mai nel repository)
+.env
+.env.local
+.env.*.local
+!.env.example
