@@ -10,6 +10,8 @@ Stack 100% gratuito: **GitHub** (codice) · **Vercel** (hosting) · **Firestore 
 
 L'elaborazione del video (ffmpeg.wasm) **avviene nel browser**: il file non viene caricato su nessun server.
 
+**App online:** <https://dubstudio-delta.vercel.app> · **Codice:** <https://github.com/bonazzifrancesco-collab/dubstudio>
+
 ---
 
 ## 1. Come si usa
