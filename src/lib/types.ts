@@ -38,6 +38,16 @@ export interface VoiceOption {
   tags: string[];
 }
 
+/** Esito di una verifica di chiave API (Groq/Gemini). */
+export interface KeyCheck {
+  engine: Engine;
+  /** true = verifica completata (indipendentemente dal risultato) */
+  ok: boolean;
+  /** chiave accettata dal provider */
+  valid: boolean;
+  message: string;
+}
+
 export type JobStage =
   | "queued"
   | "extract"

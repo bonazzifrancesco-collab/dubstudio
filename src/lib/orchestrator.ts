@@ -6,7 +6,7 @@
 //   5) mix: voce sopra musica/effetti originali (ducking) + mux video + SRT
 
 import { mapLimit, probeDurationMs, synthesizeBatch, synthesizeVoice } from "./tts";
-import { mergeAdjacent, normalizeForSpeech, transcribeChunk, translateCues } from "./ai";
+import { mergeAdjacent, normalizeForSpeech, translateCues } from "./ai";
 import {
   buildSrt,
   extractAudio,
@@ -16,7 +16,7 @@ import {
   mp3ToWav,
   muxToMp4,
   planMix,
-  sliceBlob,
+  splitAudioByTime,
   wrapLines,
   type MediaInfo,
 } from "./pipeline";
@@ -96,27 +96,76 @@ export async function transcribePhase(
   emit: EmitFn,
   signal?: AbortSignal,
 ): Promise<CuesOutput> {
-  const from = 0.4;
+  const from = 0.42;
   const to = 0.55;
-  const chunks: { start: number; blob: Blob }[] = [];
-  for (let off = 0; off < audio.size; off += CHUNK_MS) chunks.push({ start: off, blob: sliceBlob(audio, off, CHUNK_MS) });
-  const results: Cue[][] = new Array(chunks.length).fill([]);
+
+  // L'audio viene diviso in blocchi da 2 minuti con i TEMPI reali (prima si
+  // tagliava per byte: i "pezzi" duravano decine di minuti e ogni richiesta
+  // veniva rifiutata). Più blocchi viaggiano insieme in una sola richiesta:
+  // meno chiamate = molto meno rischio di sforare i limiti gratuiti.
+  emit({ stage: "transcribe", progress: from, note: "Preparo l'audio per il riconoscimento…" });
+  const segmentsStarted = Date.now();
+  const segments = await splitAudioByTime(audio, SEGMENT_MS, signal, (p) =>
+    emit({
+      stage: "transcribe",
+      progress: from,
+      note: `Preparo l'audio (${Math.round(p * 100)}%)… ${Math.round((Date.now() - segmentsStarted) / 1000)} s`,
+    }),
+  );
+  const groups = packGroups(segments.map((s) => s.audio), MAX_BYTES_PER_REQUEST);
+  const results: Cue[][] = new Array(segments.length).fill([]);
+  const segIndex = new Map<Blob, number>(segments.map((s, i) => [s.audio, i]));
+  let parcels = 0;
   let done = 0;
-  emit({ stage: "transcribe", progress: from, note: `Riconoscimento voce: ${chunks.length} blocchi…` });
-  await mapLimit(chunks, 2, async (c, i) => {
-    check(signal);
-    const t = await transcribeChunk({
-      audio: c.blob,
-      provider: "auto",
-      offsetMs: c.start,
-      keys: o.keys,
-      onAttempt: (msg) => emit({ stage: "transcribe", progress: from + ((done / chunks.length) * (to - from)), note: msg }),
-    });
-    results[i] = t.segments;
-    done++;
-    emit({ stage: "transcribe", progress: from + (done / chunks.length) * (to - from), note: `Trascritti ${done}/${chunks.length} blocchi.` });
-    return t;
+  let total = segments.length;
+
+  emit({
+    stage: "transcribe",
+    progress: from,
+    note: `Riconoscimento voce: ${segments.length} blocchi in ${groups.length} richieste…`,
   });
+
+  await mapLimit(groups, 2, async (group) => {
+    check(signal);
+    const first = segIndex.get(group[0]) ?? 0;
+    const blobs = new FormData();
+    group.forEach((b, k) => blobs.append(`audio${k}`, b, `part${k}.mp3`));
+    blobs.append("provider", "auto");
+    blobs.append("offsetMs", String(segments[first].startMs));
+    blobs.append("keys", JSON.stringify(o.keys));
+
+    const res = await fetch("/api/transcribe", {
+      method: "POST",
+      body: blobs,
+      signal,
+    }).catch((e) => {
+      throw new Error(`Rete: ${(e as Error).message}`);
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      cues?: Cue[];
+      segmentsReturned?: number;
+      error?: string;
+      fullAudio?: boolean;
+    };
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    const returned = data.segmentsReturned ?? group.length;
+    if (Array.isArray(data.cues)) {
+      // i cue arrivano già assoluti (offset gestito dal server)
+      results[first] = data.cues;
+      for (let k = 1; k < returned; k++) results[first + k] = [];
+      done += returned;
+    } else {
+      done += group.length;
+      total = Math.max(total, done);
+    }
+    parcels++;
+    emit({
+      stage: "transcribe",
+      progress: from + (done / Math.max(1, total)) * (to - from),
+      note: `Riconosciute ${done}/${total} parti di audio (richiesta ${parcels}/${groups.length}).`,
+    });
+  });
+
   check(signal);
   const all = results.flat().sort((a, b) => a.start - b.start);
   const cues = mergeAdjacent(all);
@@ -124,6 +173,29 @@ export async function transcribePhase(
   const srt = buildSrt(cues);
   emit({ stage: "transcribe", progress: to, note: `${cues.length} battute riconosciute.` });
   return { cues, srt };
+}
+
+/** Blocco audio per il riconoscimento: 2 minuti (dentro i tempi di Vercel). */
+export const SEGMENT_MS = 120_000;
+/** Peso massimo per richiesta (base64 in JSON resta sotto i 4,5 MB di Vercel). */
+const MAX_BYTES_PER_REQUEST = 5.5 * 1024 * 1024;
+
+/** Raggruppa i blocchi in "pacchetti" che stanno nel limite di peso. */
+function packGroups(items: Blob[], maxBytes: number): Blob[][] {
+  const groups: Blob[][] = [];
+  let cur: Blob[] = [];
+  let size = 0;
+  for (const b of items) {
+    if (cur.length && size + b.size > maxBytes) {
+      groups.push(cur);
+      cur = [];
+      size = 0;
+    }
+    cur.push(b);
+    size += b.size;
+  }
+  if (cur.length) groups.push(cur);
+  return groups;
 }
 
 export async function translatePhase(o: RunOptions, cues: Cue[], emit: EmitFn, signal?: AbortSignal): Promise<CuesOutput> {
@@ -148,21 +220,26 @@ export async function ttsPhase(o: RunOptions, cues: Cue[], emit: EmitFn, signal?
   for (let i = 0; i < cues.length; i += BATCH) groups.push(Array.from({ length: Math.min(BATCH, cues.length - i) }, (_, k) => i + k));
   const wavs: Blob[] = new Array(cues.length);
   let done = 0;
+  let failed = 0;
+  const reported = (extra = "") => `Sintesi voce (${done}/${cues.length})…${extra}`;
 
-  await mapLimit(groups, 3, async (idx) => {
+  await mapLimit(groups, 4, async (idx) => {
     check(signal);
-    emit({ stage: "tts", progress: 0.66 + ((done / Math.max(1, cues.length)) * 0.2), note: `Sintesi voce (${done}/${cues.length})…` });
-    const audios = await synthesizeBatch(
-      idx.map((i) => cues[i].text),
-      o.voice,
-      1,
-    );
+    emit({ stage: "tts", progress: 0.66 + ((done / Math.max(1, cues.length)) * 0.2), note: reported() });
+    const audios = await synthesizeBatch(idx.map((i) => cues[i].text), o.voice, 1);
     for (let k = 0; k < idx.length; k++) {
       const cue = cues[idx[k]];
-      let mp3 = audios[k];
-      if (!mp3) {
-        // fallback: sintesi singola (endpoint + WebSocket del browser)
-        mp3 = await synthesizeVoice(cue.text, o.voice, 1);
+      let mp3: Uint8Array | null = audios[k];
+      // un blocco può fallire per un timeout: riprovo quella frase da sola
+      for (let attempt = 0; !mp3 && attempt < 2; attempt++) {
+        mp3 = await synthesizeVoice(cue.text, o.voice, 1).catch(() => null);
+      }
+      if (!mp3?.length) {
+        // nessun audio per questa riga: la salto invece di bloccare tutto il video
+        failed++;
+        cue.ttsMs = 0;
+        wavs[idx[k]] = new Blob([], { type: "audio/wav" });
+        continue;
       }
       const blob = new Blob([mp3 as BlobPart], { type: "audio/mpeg" });
       cue.ttsMs = await probeDurationMs(blob);
@@ -170,10 +247,15 @@ export async function ttsPhase(o: RunOptions, cues: Cue[], emit: EmitFn, signal?
       wavs[idx[k]] = await mp3ToWav(blob, signal);
     }
     done += idx.length;
-    emit({ stage: "tts", progress: 0.66 + ((done / Math.max(1, cues.length)) * 0.2), note: `Sintesi voce (${done}/${cues.length})…` });
+    emit({
+      stage: "tts",
+      progress: 0.66 + ((done / Math.max(1, cues.length)) * 0.2),
+      note: reported(failed ? ` · ${failed} righe senza voce (restano nei sottotitoli)` : ""),
+    });
   });
   check(signal);
-  emit({ stage: "tts", progress: 0.87, note: "Voci pronte." });
+  if (failed === cues.length) throw new Error("La sintesi vocale non ha prodotto audio: riprova tra poco.");
+  emit({ stage: "tts", progress: 0.87, note: `Voci pronte${failed ? ` (${failed} righe senza voce)` : ""}.` });
   return new Blob(wavs, { type: "audio/wav" });
 }
 

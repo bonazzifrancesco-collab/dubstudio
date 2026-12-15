@@ -10,6 +10,8 @@ export {
   ffmpegLogs,
   safeName,
   sliceBlob,
+  splitAudioByTime,
+  mediaDurationMs,
   extractAudio,
   extractOriginalAudio,
   extractDubbedAudio,

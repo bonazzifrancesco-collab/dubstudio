@@ -1,10 +1,14 @@
 import { NextResponse } from "next/server";
 import { listItalianVoices } from "@/lib/server/voices";
 
+/** Elenco voci italiane Neural. Sempre dinamico: se Microsoft cambia l'elenco
+ *  lo si vede subito, senza attendere la cache CDN. */
+export const maxDuration = 30;
+
 export async function GET() {
-  const voices = await listItalianVoices();
+  const { voices, source } = await listItalianVoices();
   return NextResponse.json(
-    { voices },
-    { headers: { "Cache-Control": "public, s-maxage=21600, stale-while-revalidate=86400" } },
+    { voices, source },
+    { headers: { "Cache-Control": "no-store" } },
   );
 }

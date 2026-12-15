@@ -5,8 +5,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { voiceCacheGet, voiceCacheSet } from "@/lib/cueStore";
 import { loadKeys, saveKeys, type Keys } from "@/lib/keys";
 import { startJob } from "@/lib/runner";
-import type { VoiceOption } from "@/lib/types";
+import type { KeyCheck, VoiceOption } from "@/lib/types";
 
+// Elenco di emergenza: se l'elenco ufficiale non arriva, le voci si vedono
+// comunque (così il menu non resta mai vuoto). Microsoft oggi espone solo
+// Diego e Isabella; le altre voci italiane note restano selezionabili.
 const VOICE_FALLBACK: VoiceOption[] = [
   { id: "it-IT-DiegoNeural", name: "Diego", gender: "Male", locale: "it-IT", friendly: "Diego (uomo)", tags: [] },
   { id: "it-IT-IsabellaNeural", name: "Isabella", gender: "Female", locale: "it-IT", friendly: "Isabella (donna)", tags: [] },
@@ -35,7 +38,7 @@ export default function Home() {
   const [keys, setKeys] = useState<Keys>({ groq: "", gemini: "" });
   const [keysOpen, setKeysOpen] = useState(false);
   const [checking, setChecking] = useState(false);
-  const [checkMsg, setCheckMsg] = useState<Record<string, string>>({});
+  const [checkMsg, setCheckMsg] = useState<Record<string, { ok: boolean; valid: boolean; text: string }>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [jobId, setJobId] = useState("");
@@ -52,9 +55,9 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
-    void fetch("/api/voices")
-      .then((r) => r.json())
-      .then((d: { voices?: VoiceOption[] }) => {
+    void fetch("/api/voices", { cache: "no-store" })
+      .then((r) => r.json() as Promise<{ voices?: VoiceOption[] }>)
+      .then((d) => {
         if (d.voices?.length) {
           setVoices(d.voices);
           voiceCacheSet(d.voices);
@@ -63,6 +66,14 @@ export default function Home() {
       .catch(() => {});
     void loadKeys().then(setKeys);
   }, []);
+
+  // Le chiavi caricate dopo l'idratazione possono contenere una voce non più
+  // valida (es. Elsa è stata dismessa da Microsoft): in quel caso uso la prima.
+  useEffect(() => {
+    if (!voices.length || voices.some((v) => v.id === voice)) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setVoice(voices[0].id);
+  }, [voices, voice]);
 
   const pickFile = useCallback((f: File | null) => {
     setError("");
@@ -104,34 +115,42 @@ export default function Home() {
     }
   }
 
-  async function checkKeys() {
+  async function checkKeys(current: Keys = keys) {
     setChecking(true);
     setCheckMsg({});
     try {
       const res = await fetch("/api/keys/check", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ keys }),
+        body: JSON.stringify({ keys: current }),
+        cache: "no-store",
       });
-      const data = (await res.json()) as { results?: { engine: string; message: string }[] };
-      const map: Record<string, string> = {};
-      for (const r of data.results || []) map[r.engine] = r.message;
+      const data = (await res.json()) as { results?: KeyCheck[]; error?: string };
+      if (!res.ok || !data.results) throw new Error(data.error || `HTTP ${res.status}`);
+      const map: Record<string, { ok: boolean; valid: boolean; text: string }> = {};
+      for (const r of data.results) map[r.engine] = { ok: r.ok, valid: r.valid, text: r.message };
       setCheckMsg(map);
+      return map;
     } catch (e) {
-      setCheckMsg({ groq: (e as Error).message, gemini: "" });
+      const msg = `Verifica non riuscita: ${(e as Error).message}`;
+      setCheckMsg({ groq: { ok: false, valid: false, text: msg } });
+      return {} as Record<string, { ok: boolean; valid: boolean; text: string }>;
     } finally {
       setChecking(false);
     }
   }
 
+  /** Salva e TESTA le chiavi: prima sul dispositivo, poi chiamata reale a Groq/Gemini. */
   async function persistKeys() {
+    const toSave = { groq: keys.groq.trim(), gemini: keys.gemini.trim() };
     try {
-      await saveKeys(keys);
-      setError("");
-      await checkKeys();
+      await saveKeys(toSave);
     } catch (e) {
       setError(`Chiavi salvate solo su questo browser: ${(e as Error).message}`);
     }
+    const result = await checkKeys(toSave);
+    const good = Object.values(result).some((r) => r.valid);
+    setError(good ? "" : "Nessuna delle chiavi inserite è valida: ricontrolla di averle copiate intere.");
   }
 
   async function go(dubbed: boolean) {
@@ -150,6 +169,7 @@ export default function Home() {
       localStorage.setItem("dubstudio.voice", voice);
       localStorage.setItem("dubstudio.duck", String(duckDb));
       localStorage.setItem("dubstudio.orig", String(originalVolume));
+      // startJob torna subito (l'elaborazione prosegue in background)
       const id = await startJob({
         file,
         title: file.name,
@@ -335,7 +355,11 @@ export default function Home() {
                     placeholder="gsk_…"
                     className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-xs outline-none focus:border-sky-500"
                   />
-                  {checkMsg.groq && <span className="text-xs text-zinc-400">{checkMsg.groq}</span>}
+                  {checkMsg.groq && (
+                    <span className={checkMsg.groq.valid ? "text-xs text-emerald-400" : "text-xs text-amber-400"}>
+                      {checkMsg.groq.text}
+                    </span>
+                  )}
                 </label>
                 <label className="block space-y-1">
                   <span className="text-zinc-300">Gemini API key (fallback)</span>
@@ -346,7 +370,11 @@ export default function Home() {
                     placeholder="AIza…"
                     className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-xs outline-none focus:border-sky-500"
                   />
-                  {checkMsg.gemini && <span className="text-xs text-zinc-400">{checkMsg.gemini}</span>}
+                  {checkMsg.gemini && (
+                    <span className={checkMsg.gemini.valid ? "text-xs text-emerald-400" : "text-xs text-amber-400"}>
+                      {checkMsg.gemini.text}
+                    </span>
+                  )}
                 </label>
                 <div className="flex gap-2">
                   <button

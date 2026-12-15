@@ -135,6 +135,62 @@ export async function extractDubbedAudio(video: Blob, name: string, signal?: Abo
   return new Blob([(await read("dubbed.mp3")) as BlobPart], { type: "audio/mpeg" });
 }
 
+/**
+ * Taglia un MP3 in blocchi da "segMs" di AUDIO (non di byte): il taglio
+ * ricodifica l'audio con i tempi esatti, così ogni blocco ha la sua durata
+ * reale e il riconoscimento può passare più blocchi in una sola richiesta.
+ */
+export async function splitAudioByTime(
+  audio: Blob,
+  segMs: number,
+  signal?: AbortSignal,
+  onProgress?: (p: number) => void,
+): Promise<{ audio: Blob; startMs: number; durationMs: number }[]> {
+  const total = await mediaDurationMs(audio);
+  if (!total || total <= segMs) return [{ audio, startMs: 0, durationMs: total || 0 }];
+  await write("full.mp3", audio);
+  const count = Math.ceil(total / segMs);
+  const out: { audio: Blob; startMs: number; durationMs: number }[] = [];
+  for (let i = 0; i < count; i++) {
+    if (signal?.aborted) throw new Error("Operazione annullata.");
+    const ss = (i * segMs) / 1000;
+    const len = Math.min(segMs, total - i * segMs);
+    await exec(
+      ["-y", "-ss", ss.toFixed(3), "-i", "full.mp3", "-t", (len / 1000).toFixed(3), "-ac", "1", "-ar", "16000", "-c:a", "libmp3lame", "-b:a", "64k", `p${i}.mp3`],
+      signal,
+    );
+    out.push({
+      audio: new Blob([(await read(`p${i}.mp3`)) as BlobPart], { type: "audio/mpeg" }),
+      startMs: i * segMs,
+      durationMs: len,
+    });
+    onProgress?.((i + 1) / count);
+  }
+  return out;
+}
+
+/** Durata (ms) di un file audio/video, letta dal browser (niente ffmpeg). */
+export function mediaDurationMs(blob: Blob): Promise<number> {
+  if (typeof window === "undefined") return Promise.resolve(0);
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(blob);
+    const el = document.createElement("video");
+    el.preload = "metadata";
+    el.muted = true;
+    let settled = false;
+    const done = (ms: number) => {
+      if (settled) return;
+      settled = true;
+      URL.revokeObjectURL(url);
+      resolve(ms);
+    };
+    el.onloadedmetadata = () => done(Math.round((Number.isFinite(el.duration) ? el.duration : 0) * 1000));
+    el.onerror = () => done(0);
+    setTimeout(() => done(0), 20_000);
+    el.src = url;
+  });
+}
+
 // ------------------------------------------------------------------ tempi e mixer
 
 export interface TempoInfo {

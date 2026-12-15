@@ -16,6 +16,14 @@ function humanSize(bytes: number) {
   return `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
+function fmtSeconds(ms: number) {
+  const s = Math.max(0, ms) / 1000;
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = (s % 60).toFixed(3).padStart(6, "0");
+  return [String(h).padStart(2, "0"), String(m).padStart(2, "0"), sec].join(":");
+}
+
 function dateLabel(ts: number) {
   return new Date(ts).toLocaleString("it-IT", { dateStyle: "short", timeStyle: "short" });
 }
@@ -42,6 +50,7 @@ export default function HistoryClient() {
   const [busy, setBusy] = useState(false);
   const [origFile, setOrigFile] = useState<File | null>(null);
   const [locally, setLocally] = useState<Record<string, boolean>>({});
+  const [waited, setWaited] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
 
   const refresh = useCallback(async () => {
@@ -65,9 +74,10 @@ export default function HistoryClient() {
     }
   }, [selected]);
 
+  // Un lavoro appena avviato può non essere ancora scritto: si riprova per un po'
+  // invece di mostrare "Lavoro non trovato".
+  const waiting = Boolean(selected) && !job && waited < 20;
   useEffect(() => {
-    // Caricamento dati dal client (IndexedDB/Firestore): stato esterno, non
-    // derivabile durante il render, quindi il setState qui Ã¨ legittimo.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void refresh();
     const t = setInterval(() => {
@@ -75,6 +85,15 @@ export default function HistoryClient() {
     }, 3000);
     return () => clearInterval(t);
   }, [refresh, job?.stage]);
+
+  useEffect(() => {
+    if (!waiting) return;
+    const t = setTimeout(() => {
+      setWaited((w) => w + 1);
+      void refresh();
+    }, 1000);
+    return () => clearTimeout(t);
+  }, [waiting, waited, refresh]);
 
   async function doDownload(id: string, key: ResultKey, name: string) {
     setMessage("");
@@ -136,7 +155,7 @@ export default function HistoryClient() {
     }
   }
 
-  const srtText = cues.length ? cues.map((c, i) => `${i + 1}\n${c.start} â†’ ${c.end}\n${c.text}`).join("\n\n") : "";
+  const srtText = cues.length ? cues.map((c, i) => [String(i + 1), fmtSeconds(c.start) + " --> " + fmtSeconds(c.end), c.text].join("\n")).join("\n\n") : "";
 
   return (
     <div className="space-y-6">
@@ -172,7 +191,11 @@ export default function HistoryClient() {
 
         <section className="space-y-4">
           {!selected && <p className="text-sm text-zinc-400">Seleziona un lavoro a sinistra per vedere e scaricare i file.</p>}
-          {selected && !job && <p className="text-sm text-zinc-400">Lavoro non trovato (forse eliminato).</p>}
+          {selected && !job && (
+            <p className="text-sm text-zinc-400">
+              {waiting ? "Preparo il lavoro…" : "Lavoro non trovato (forse eliminato o salvato in un altro browser)."}
+            </p>
+          )}
           {job && (
             <>
               <div className="rounded-xl border border-zinc-800 bg-zinc-900/50 p-4">
@@ -181,7 +204,7 @@ export default function HistoryClient() {
                   <div>
                     Stato:{" "}
                     <span className={job.stage === "error" ? "text-red-300" : job.stage === "done" ? "text-emerald-300" : "text-sky-300"}>
-                      {STAGE_LABEL[job.stage] || job.stage} {job.stage !== "done" && job.stage !== "error" ? `Â· ${job.progress}%` : ""}
+                      {STAGE_LABEL[job.stage] || job.stage} {job.stage !== "done" && job.stage !== "error" ? `· ${job.progress}%` : ""}
                     </span>
                   </div>
                   <div>Durata: {Math.round(job.durationMs / 1000)} s</div>
@@ -194,9 +217,41 @@ export default function HistoryClient() {
                   </div>
                 )}
                 {job.note && <p className="mt-2 text-xs text-zinc-400">{job.note}</p>}
+                {job.stage !== "done" && job.stage !== "error" && (
+                  <ol className="mt-3 flex flex-wrap gap-x-3 gap-y-1 text-[11px]">
+                    {STAGES.map((s) => {
+                      const idxNow = STAGES.findIndex((x) => x.id === job.stage);
+                      const idxStep = STAGES.findIndex((x) => x.id === s.id);
+                      const state = idxStep < idxNow ? "done" : idxStep === idxNow ? "now" : "next";
+                      return (
+                        <li
+                          key={s.id}
+                          className={
+                            state === "done"
+                              ? "text-emerald-400"
+                              : state === "now"
+                                ? "font-semibold text-sky-300"
+                                : "text-zinc-500"
+                          }
+                        >
+                          {state === "done" ? "✓ " : state === "now" ? "→ " : "· "}
+                          {s.label}
+                          {state === "now" ? " (in corso)" : ""}
+                        </li>
+                      );
+                    })}
+                  </ol>
+                )}
+                {job.stage !== "done" && job.stage !== "error" && (
+                  <p className="mt-2 text-[11px] text-zinc-500">
+                    L&apos;elaborazione gira in questa scheda: lasciala aperta e in primo piano. Un video di{" "}
+                    {Math.max(1, Math.round(job.durationMs / 60_000))} minuti richiede in genere 1–3 volte la sua durata.
+                  </p>
+                )}
                 {job.error?.message && (
                   <div className="mt-2 rounded-lg border border-red-900 bg-red-950/40 p-3 text-xs text-red-200">
-                    {job.error.message}
+                    <div className="font-semibold">Elaborazione interrotta</div>
+                    <div className="mt-1">{job.error.message}</div>
                   </div>
                 )}
                 <div className="mt-3 flex flex-wrap gap-2">
@@ -239,7 +294,7 @@ export default function HistoryClient() {
                 {(job.stage === "error" || job.note?.includes("riprovare")) && (
                   <div className="mt-3 rounded-lg border border-zinc-800 bg-zinc-950/60 p-3">
                     <p className="text-xs text-zinc-400">
-                      Riprendi: scegli lo stesso video originale per rifare solo sintesi, mix e mux (la trascrizione Ã¨ giÃ  salvata).
+                      Riprendi: scegli lo stesso video originale per rifare solo sintesi, mix e mux (la trascrizione è già salvata).
                     </p>
                     <div className="mt-2 flex items-center gap-2">
                       <input
@@ -255,7 +310,7 @@ export default function HistoryClient() {
                         disabled={busy}
                         className="rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-emerald-950 hover:bg-emerald-400 disabled:opacity-50"
                       >
-                        {busy ? "Elaboroâ€¦" : "Ricostruisci doppiaggio"}
+                        {busy ? "Elaboro�?�" : "Ricostruisci doppiaggio"}
                       </button>
                     </div>
                   </div>
@@ -318,10 +373,10 @@ export default function HistoryClient() {
 
               <p className="text-xs text-zinc-500">
                 I file restano in questo browser (IndexedDB: {humanSize(job.sourceSize)} di origine, risultati inclusi)
-                finchÃ© non elimini il lavoro. I sottotitoli possono essere copiati anche come testo qui sopra.
+                finché non elimini il lavoro. I sottotitoli possono essere copiati anche come testo qui sopra.
               </p>
               <p className="text-xs text-zinc-500">
-                Fasi: {STAGES.map((s) => s.label).join(" Â· ")}
+                Fasi: {STAGES.map((s) => s.label).join(" · ")}
               </p>
             </>
           )}

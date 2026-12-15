@@ -40,15 +40,21 @@ async function db() {
 
 export async function loadKeys(): Promise<Keys> {
   const local = readLocalKeys();
+  const d = await db();
+  if (!d) return local;
   try {
-    const d = await db();
-    if (!d) return local;
     const { doc, getDoc } = await import("firebase/firestore");
     const snap = await getDoc(doc(d, "config", "keys"));
     if (!snap.exists()) return local;
     const data = snap.data() as Partial<Keys>;
-    const merged = { groq: data.groq || "", gemini: data.gemini || "" };
-    writeLocalKeys(merged);
+    const remote = { groq: data.groq || "", gemini: data.gemini || "" };
+    // Le chiavi salvate su questo browser vincono: così una chiave inserita
+    // qui non viene mai sostituita da un documento remoto incompleto.
+    const merged = {
+      groq: local.groq || remote.groq,
+      gemini: local.gemini || remote.gemini,
+    };
+    if (merged.groq !== local.groq || merged.gemini !== local.gemini) writeLocalKeys(merged);
     return merged;
   } catch {
     return local;
@@ -56,6 +62,7 @@ export async function loadKeys(): Promise<Keys> {
 }
 
 export async function saveKeys(keys: Keys): Promise<void> {
+  // prima il salvataggio locale (sempre disponibile), poi il backup su Firestore
   writeLocalKeys(keys);
   const d = await db();
   if (!d) return;
