@@ -16,9 +16,14 @@ L'elaborazione del video (ffmpeg.wasm) **avviene nel browser**: il file non vien
 
 ## 1. Come si usa
 
-1. Apri l'app → **Impostazioni AI**: incolla una chiave gratuita
-   *Groq* (<https://console.groq.com/keys>) e/o *Gemini* (<https://aistudio.google.com/apikey>), premi **Salva e verifica**.
-   La chiave resta **sul tuo dispositivo** (localStorage), mai nel codice.
+1. **Le chiavi si salvano una volta sola.** Due modi, combinabili:
+   * **Cassaforte nel tuo account** (consigliato): inserisci la chiave, scegli una *passphrase* e premi **Salva nel mio account**.
+     La chiave viene **cifrata (AES-GCM, PBKDF2)** e salvata in Firestore; su qualsiasi altro browser basta la stessa
+     passphrase + **Recupera**. Nessuno può leggere la chiave, nemmeno il database.
+   * **Solo su questo browser**: premi **Salva e verifica** e la chiave resta nel `localStorage` del dispositivo.
+   * **Chiave del server**: se chi pubblica il sito ha impostato `GROQ_API_KEY`/`GEMINI_API_KEY` su Vercel, funziona
+     subito senza inserire nulla (vedi sezione 4bis). In basso, accanto a "Avvia", si vede sempre *quale* chiave si sta usando.
+   Chiavi gratuite: *Groq* (<https://console.groq.com/keys>) e/o *Gemini* (<https://aistudio.google.com/apikey>).
 2. Trascina il video (MP4 H.264/AAC consigliato, fino a ~350 MB) o incolla un **link pubblico diretto** (`.mp4`, `.webm`, `.mp3`…).
 3. Scegli la voce italiana, il livello di "abbassamento" di musica/effetti durante la voce e avvia:
    * **Doppia in italiano + SRT** → video doppiato + sottotitoli;
@@ -76,11 +81,29 @@ npx vercel --prod        # build + deploy
 
 Variabili d'ambiente **facoltative** (vedi `.env.example`): quelle `NEXT_PUBLIC_FIREBASE_*` per lo storico condiviso su Firestore. **Non servono chiavi AI**: le inserisce l'utente nell'interfaccia.
 
+## 4bis. Chiave AI del server (uso personale, consigliato per non rigenerare nulla)
+
+Se il sito è tuo, non serve inserire la chiave ogni volta: mettila una volta nell'ambiente.
+
+1. Vercel → progetto → **Settings → Environment Variables** (oppure `.env.local` in locale):
+   `GEMINI_API_KEY=...` (oppure `GROQ_API_KEY=...`, o entrambe).
+2. **Redeploy**. Da quel momento l'app usa la chiave del server: chi apre il sito lavora subito.
+3. La chiave **non arriva mai al browser**: resta nelle funzioni server (`/api/transcribe`, `/api/translate`).
+
+> Attenzione: con una chiave del server chiunque apra il sito consuma le tue quote gratuite.
+> Gemini è più adatto come motore unico (~1 GB di audio al giorno in input, contro le 8 ore giornaliere di Whisper su Groq).
+> Per un uso privato (solo tu) è la soluzione più comoda: zero reinserimenti, zero rigenerazioni.
 ## 5. Firebase (facoltativo, gratis)
 
+Serve per la **cassaforte delle chiavi** (le chiavi ti seguono su ogni browser) e per lo storico condiviso.
+
 1. Crea un progetto su <https://console.firebase.google.com> (piano **Spark**, carta non richiesta).
-2. Aggiungi una Web App e copia i valori in `.env.local` (`NEXT_PUBLIC_FIREBASE_*`).
-3. Firestore → Create database → regole da `firestore.rules` (`firebase deploy --only firestore:rules`).
+2. **Authentication → Attiva → Anonymous** (login anonimo: dà a ogni browser un id privato stabile).
+3. Aggiungi una *Web App* e copia i valori in `.env.local` / su Vercel (`NEXT_PUBLIC_FIREBASE_*`).
+4. **Firestore → Create database** → pubblica le regole del repo: `firebase deploy --only firestore:rules`.
+
+Con le regole del repo ogni cassaforte è leggibile **solo dal proprietario** (`/vaults`: `request.auth.uid == data.uid`),
+e il contenuto è comunque cifrato con la passphrase dell'utente: il database non contiene chiavi in chiaro.
 
 Senza Firebase l'app funziona comunque: job, sottotitoli e video restano nel browser (IndexedDB).
 

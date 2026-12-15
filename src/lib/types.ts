@@ -48,6 +48,13 @@ export interface KeyCheck {
   message: string;
 }
 
+/** Stato della configurazione Firebase (cassaforte chiavi e storico). */
+export interface SandboxStatus {
+  configured: boolean;
+  anonAuth: boolean;
+  projectId: string | null;
+}
+
 export type JobStage =
   | "queued"
   | "extract"

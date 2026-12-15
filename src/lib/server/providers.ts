@@ -54,9 +54,26 @@ export function resolveKey(engine: Engine, bodyKey: unknown): string {
     }
     return fromBody;
   }
-  const env = engine === "groq" ? process.env.GROQ_API_KEY : process.env.GEMINI_API_KEY;
-  if (env) return env;
+  // Modalità "uso personale": una chiave sicura nel server permette a chiunque
+  // apra l'app di elaborare senza inserire nulla. Le quote gratuite sono comuni.
+  const envKey =
+    engine === "groq"
+      ? process.env.GROQ_API_KEY
+      : process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
+  if (envKey) return envKey;
   throw new ProviderError("no_key", `Nessuna chiave ${engine === "groq" ? "Groq" : "Gemini"} configurata.`, 400);
+}
+
+/** true se esiste almeno una chiave dell'ambiente (uso personale). */
+export function hasServerKey(): boolean {
+  return Boolean(process.env.GROQ_API_KEY || process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY);
+}
+
+/** Motore da usare quando il browser non invia nessuna chiave. */
+export function serverEngine(): Engine | null {
+  if (process.env.GROQ_API_KEY) return "groq";
+  if (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY) return "gemini";
+  return null;
 }
 
 // ------------------------------------------------------------------ Groq

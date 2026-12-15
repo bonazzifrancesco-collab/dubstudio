@@ -3,9 +3,10 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { voiceCacheGet, voiceCacheSet } from "@/lib/cueStore";
-import { loadKeys, saveKeys, type Keys } from "@/lib/keys";
+import { describeProvider, loadKeys, pickProvider, saveKeys, type Keys } from "@/lib/keys";
+import { KeyVault } from "./key-vault";
 import { startJob } from "@/lib/runner";
-import type { KeyCheck, VoiceOption } from "@/lib/types";
+import type { KeyCheck, SandboxStatus, VoiceOption } from "@/lib/types";
 
 // Elenco di emergenza: se l'elenco ufficiale non arriva, le voci si vedono
 // comunque (così il menu non resta mai vuoto). Microsoft oggi espone solo
@@ -36,7 +37,11 @@ export default function Home() {
   const [url, setUrl] = useState("");
   const [fetching, setFetching] = useState(false);
   const [keys, setKeys] = useState<Keys>({ groq: "", gemini: "" });
-  const [keysOpen, setKeysOpen] = useState(false);
+  const [envInfo, setEnvInfo] = useState<{ hasServerKey: boolean; firebase: SandboxStatus | null }>({
+    hasServerKey: false,
+    firebase: null,
+  });
+  const [vaultTone, setVaultTone] = useState<{ tone: "ok" | "warn" | "err"; text: string } | null>(null);
   const [checking, setChecking] = useState(false);
   const [checkMsg, setCheckMsg] = useState<Record<string, { ok: boolean; valid: boolean; text: string }>>({});
   const [busy, setBusy] = useState(false);
@@ -65,6 +70,10 @@ export default function Home() {
       })
       .catch(() => {});
     void loadKeys().then(setKeys);
+    void fetch("/api/env", { cache: "no-store" })
+      .then((r) => r.json() as Promise<{ hasServerKey: boolean; firebase: SandboxStatus }>)
+      .then((d) => setEnvInfo({ hasServerKey: d.hasServerKey, firebase: d.firebase }))
+      .catch(() => {});
   }, []);
 
   // Le chiavi caricate dopo l'idratazione possono contenere una voce non più
@@ -159,9 +168,8 @@ export default function Home() {
       setError("Scegli un video (o incolla un link pubblico) prima di avviare.");
       return;
     }
-    if (!keys.groq && !keys.gemini) {
-      setKeysOpen(true);
-      setError("Serve una chiave gratuita Groq o Gemini per trascrivere e tradurre: inseriscila in Impostazioni AI.");
+    if (!keys.groq && !keys.gemini && !envInfo.hasServerKey) {
+      setError("Serve una chiave gratuita Groq o Gemini (campo Impostazioni AI): inseriscila e premi Salva e verifica.");
       return;
     }
     setBusy(true);
@@ -318,83 +326,85 @@ export default function Home() {
             />
           </label>
 
-          <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-3">
-            <button
-              type="button"
-              onClick={() => setKeysOpen((v) => !v)}
-              className="flex w-full items-center justify-between text-sm font-medium"
-            >
-              <span>
-                Impostazioni AI (chiavi gratuite){" "}
-                <span className={keys.groq || keys.gemini ? "text-emerald-400" : "text-amber-400"}>
-                  {keys.groq || keys.gemini ? "✓ configurate" : "da configurare"}
-                </span>
-              </span>
-              <span className="text-zinc-500">{keysOpen ? "▲" : "▼"}</span>
-            </button>
-            {keysOpen && (
-              <div className="mt-3 space-y-3 text-sm">
-                <p className="text-xs text-zinc-400">
-                  Le chiavi restano sul tuo dispositivo (localStorage/Firestore, mai nel codice). Prendi una chiave
-                  gratuita su{" "}
-                  <a className="text-sky-400 hover:underline" href="https://console.groq.com/keys" target="_blank" rel="noreferrer">
-                    console.groq.com/keys
-                  </a>{" "}
-                  e/o{" "}
-                  <a className="text-sky-400 hover:underline" href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer">
-                    aistudio.google.com/apikey
-                  </a>
-                  .
+          <div className="space-y-3 rounded-xl border border-zinc-800 bg-zinc-950/60 p-3">
+            <KeyVault
+              keys={keys}
+              firebase={envInfo.firebase || { configured: false, anonAuth: false, projectId: null }}
+              hasServerKey={envInfo.hasServerKey}
+              onKeys={(k) => setKeys(k)}
+              onNote={(n) => setVaultTone(n)}
+            />
+
+            <div className="space-y-2 border-t border-zinc-800 pt-3">
+              <p className="text-xs text-zinc-400">
+                Chiave gratuita su{" "}
+                <a className="text-sky-400 hover:underline" href="https://console.groq.com/keys" target="_blank" rel="noreferrer">
+                  console.groq.com/keys
+                </a>{" "}
+                (Groq: riconoscimento + traduzione) e/o{" "}
+                <a className="text-sky-400 hover:underline" href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer">
+                  aistudio.google.com/apikey
+                </a>{" "}
+                (Gemini).
+              </p>
+              <label className="block space-y-1">
+                <span className="text-xs text-zinc-300">Groq API key</span>
+                <input
+                  type="password"
+                  value={keys.groq}
+                  onChange={(e) => setKeys({ ...keys, groq: e.target.value.trim() })}
+                  placeholder="gsk_... (vuoto = chiave del server, se disponibile)"
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-xs outline-none focus:border-sky-500"
+                />
+                {checkMsg.groq && (
+                  <span className={checkMsg.groq.valid ? "text-xs text-emerald-400" : "text-xs text-amber-400"}>
+                    {checkMsg.groq.text}
+                  </span>
+                )}
+              </label>
+              <label className="block space-y-1">
+                <span className="text-xs text-zinc-300">Gemini API key (fallback)</span>
+                <input
+                  type="password"
+                  value={keys.gemini}
+                  onChange={(e) => setKeys({ ...keys, gemini: e.target.value.trim() })}
+                  placeholder="AIza..."
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-xs outline-none focus:border-sky-500"
+                />
+                {checkMsg.gemini && (
+                  <span className={checkMsg.gemini.valid ? "text-xs text-emerald-400" : "text-xs text-amber-400"}>
+                    {checkMsg.gemini.text}
+                  </span>
+                )}
+              </label>
+              <button
+                type="button"
+                onClick={persistKeys}
+                disabled={checking}
+                className="rounded-lg bg-zinc-100 px-3 py-1.5 text-xs font-semibold text-zinc-900 hover:bg-white disabled:opacity-50"
+              >
+                {checking ? "Verifico..." : "Salva e verifica"}
+              </button>
+              {vaultTone && (
+                <p className={`text-xs ${vaultTone.tone === "ok" ? "text-emerald-300" : vaultTone.tone === "warn" ? "text-amber-300" : "text-red-300"}`}>
+                  {vaultTone.text}
                 </p>
-                <label className="block space-y-1">
-                  <span className="text-zinc-300">Groq API key (Whisper + traduzione)</span>
-                  <input
-                    type="password"
-                    value={keys.groq}
-                    onChange={(e) => setKeys({ ...keys, groq: e.target.value.trim() })}
-                    placeholder="gsk_…"
-                    className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-xs outline-none focus:border-sky-500"
-                  />
-                  {checkMsg.groq && (
-                    <span className={checkMsg.groq.valid ? "text-xs text-emerald-400" : "text-xs text-amber-400"}>
-                      {checkMsg.groq.text}
-                    </span>
-                  )}
-                </label>
-                <label className="block space-y-1">
-                  <span className="text-zinc-300">Gemini API key (fallback)</span>
-                  <input
-                    type="password"
-                    value={keys.gemini}
-                    onChange={(e) => setKeys({ ...keys, gemini: e.target.value.trim() })}
-                    placeholder="AIza…"
-                    className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-xs outline-none focus:border-sky-500"
-                  />
-                  {checkMsg.gemini && (
-                    <span className={checkMsg.gemini.valid ? "text-xs text-emerald-400" : "text-xs text-amber-400"}>
-                      {checkMsg.gemini.text}
-                    </span>
-                  )}
-                </label>
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    onClick={persistKeys}
-                    disabled={checking}
-                    className="rounded-lg bg-zinc-100 px-3 py-1.5 text-xs font-semibold text-zinc-900 hover:bg-white disabled:opacity-50"
-                  >
-                    {checking ? "Verifico…" : "Salva e verifica"}
-                  </button>
-                  <span className="self-center text-xs text-zinc-500">I motori si alternano in automatico (fallback).</span>
-                </div>
-              </div>
-            )}
+              )}
+            </div>
           </div>
         </section>
       </div>
 
       <section className="space-y-3 rounded-2xl border border-zinc-800 bg-zinc-900/50 p-5">
-        <h2 className="text-sm font-semibold uppercase tracking-wide text-zinc-400">3. Avvia</h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold uppercase tracking-wide text-zinc-400">3. Avvia</h2>
+          <span className="text-xs text-zinc-400">
+            Chiave in uso:{" "}
+            <span className={pickProvider(keys, envInfo.hasServerKey) === "none" ? "text-amber-400" : "text-emerald-400"}>
+              {describeProvider(pickProvider(keys, envInfo.hasServerKey))}
+            </span>
+          </span>
+        </div>
         {error && <div className="rounded-lg border border-red-900 bg-red-950/50 p-3 text-sm text-red-200">{error}</div>}
         <div className="flex flex-wrap gap-3">
           <button
