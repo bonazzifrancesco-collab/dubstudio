@@ -86,6 +86,7 @@ Senza Firebase l'app funziona comunque: job, sottotitoli e video restano nel bro
 
 ## 6. Limiti e note
 
+* **Voci disponibili**: cambiano con gli aggiornamenti di Microsoft. Oggi l'elenco ufficiale contiene solo **Diego** e **Isabella** (+ voci "multilingua", che parlano comunque italiano). L'app legge l'elenco in tempo reale da `/api/voices` e non rifiuta mai una voce nuova o rimossa: se un giorno il menu si svuota, lo si ripopola da sé.
 * **Link YouTube/TikTok/Instagram**: non supportati (servirebbe un downloader, vietato dai loro termini). Usa un link diretto al file o carica il video.
 * File molto grandi o 4K lunghi possono esaurire la memoria del browser: meglio spezzoni o 720p.
 * Il piano gratuito Groq ha limiti di richieste/minuto: la pipeline riparte da sola dopo il mix (tasto **Ricostruisci doppiaggio**, senza rifare trascrizione e traduzione).
