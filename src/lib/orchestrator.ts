@@ -134,19 +134,47 @@ export async function transcribePhase(
     blobs.append("offsetMs", String(segments[first].startMs));
     blobs.append("keys", JSON.stringify(o.keys));
 
-    const res = await fetch("/api/transcribe", {
-      method: "POST",
-      body: blobs,
-      signal,
-    }).catch((e) => {
-      throw new Error(`Rete: ${(e as Error).message}`);
-    });
-    const data = (await res.json().catch(() => ({}))) as {
-      cues?: Cue[];
-      segmentsReturned?: number;
-      error?: string;
-      fullAudio?: boolean;
+    const sizeMb = (group.reduce((n, b) => n + b.size, 0) / (1024 * 1024)).toFixed(1);
+    const ask = async (blobsToSend: FormData) => {
+      const res = await fetch("/api/transcribe", { method: "POST", body: blobsToSend, signal }).catch((e) => {
+        throw new Error(`Rete: ${(e as Error).message}`);
+      });
+      return { res, data: (await res.json().catch(() => ({}))) as { cues?: Cue[]; segmentsReturned?: number; error?: string; code?: string } };
     };
+
+    const { res, data } = await ask(blobs);
+
+    // 413 = richiesta troppo grande per il server: dimezzo il pacchetto e
+    // riprovo. Prima questo caso fermava tutto il doppiaggio.
+    if (res.status === 413 && group.length > 1) {
+      const half = Math.ceil(group.length / 2);
+      const halves = [group.slice(0, half), group.slice(half)].filter((g) => g.length);
+      for (const part of halves) {
+        const fd = new FormData();
+        const firstOfPart = segIndex.get(part[0]) ?? 0;
+        part.forEach((b, k) => fd.append(`audio${k}`, b, `part${k}.mp3`));
+        fd.append("provider", "auto");
+        fd.append("offsetMs", String(segments[firstOfPart].startMs));
+        fd.append("keys", JSON.stringify(o.keys));
+        const r = await fetch("/api/transcribe", { method: "POST", body: fd, signal });
+        const d = (await r.json().catch(() => ({}))) as { cues?: Cue[]; segmentsReturned?: number; error?: string };
+        if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+        if (Array.isArray(d.cues)) results[firstOfPart] = d.cues;
+        done += d.segmentsReturned ?? part.length;
+      }
+      parcels++;
+      emit({
+        stage: "transcribe",
+        progress: from + (done / Math.max(1, total)) * (to - from),
+        note: `Riconosciute ${done}/${total} parti di audio (richiesta ${parcels}/${groups.length}).`,
+      });
+      return;
+    }
+    if (res.status === 413) {
+      throw new Error(
+        `Richiesta troppo grande per il server (${sizeMb} MB). L'audio viene diviso in blocchi più piccoli: riprova.`,
+      );
+    }
     if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
     const returned = data.segmentsReturned ?? group.length;
     if (Array.isArray(data.cues)) {
@@ -215,7 +243,9 @@ export async function translatePhase(o: RunOptions, cues: Cue[], emit: EmitFn, s
 }
 
 export async function ttsPhase(o: RunOptions, cues: Cue[], emit: EmitFn, signal?: AbortSignal): Promise<Blob> {
-  const BATCH = 8;
+  // 8 frasi per richiesta: e' il massimo accettato da /api/tts (oltre, il
+  // server risponde con un JSON troncato). Non alzarlo senza cambiare il server.
+  const BATCH = 6;
   const groups: number[][] = [];
   for (let i = 0; i < cues.length; i += BATCH) groups.push(Array.from({ length: Math.min(BATCH, cues.length - i) }, (_, k) => i + k));
   const wavs: Blob[] = new Array(cues.length);

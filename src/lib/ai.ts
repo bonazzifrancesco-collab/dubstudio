@@ -93,7 +93,8 @@ export async function translateCues(opts: {
   const { cues, keys, context } = opts;
   const out: string[] = new Array(cues.length).fill("");
   const order: Engine[] = opts.engine === "auto" ? ["groq", "gemini"] : [opts.engine];
-  const BATCH = 30;
+  // 20 battute per richiesta: resta sotto i limiti del server e dei token
+  const BATCH = 20;
   const batches: number[][] = [];
   for (let i = 0; i < cues.length; i += BATCH) batches.push(Array.from({ length: Math.min(BATCH, cues.length - i) }, (_, k) => i + k));
 

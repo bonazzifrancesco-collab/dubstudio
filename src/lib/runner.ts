@@ -68,6 +68,22 @@ export function friendlyError(e: unknown): string {
   if (/nessuna chiave|no_key|non configurata/i.test(msg)) {
     return "Nessuna chiave AI impostata: aprine una gratuita (Groq o Gemini) e inseriscila in Impostazioni AI." + cause;
   }
+  if (/^HTTP 413$|413/.test(msg)) {
+    return (
+      "Il file inviato al server è troppo grande (HTTP 413): il video dura " +
+      "molto e l'audio non è stato diviso abbastanza. Ricarica la pagina e riprova: " +
+      "ora i blocchi vengono dimezzati automaticamente." + cause
+    );
+  }
+  if (/^HTTP 5\d\d$/.test(msg)) {
+    return (
+      "Il server gratuito ha risposto con un errore temporaneo (" + msg + "). " +
+      "Attendi un minuto e riprova: l'elaborazione avviene nel browser, i file già scaricati restano validi." + cause
+    );
+  }
+  if (/^HTTP 4\d\d$/.test(msg)) {
+    return "Il server ha rifiutato la richiesta (" + msg + "). Ricarica la pagina e riprova." + cause;
+  }
   if (/401|403|invalid api key|chiave non valida|api key not valid/i.test(msg)) {
     return "La chiave API è stata rifiutata. Controlla in Impostazioni AI che sia copiata intera e valida (premi Salva e verifica)." + cause;
   }
