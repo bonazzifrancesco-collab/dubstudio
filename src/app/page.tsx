@@ -4,6 +4,8 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { voiceCacheGet, voiceCacheSet } from "@/lib/cueStore";
 import { describeProvider, loadKeys, pickProvider, saveKeys, type Keys } from "@/lib/keys";
+import { JobProgress } from "./job-progress";
+import { listJobs } from "@/lib/jobs";
 import { KeyVault } from "./key-vault";
 import { startJob } from "@/lib/runner";
 import type { KeyCheck, SandboxStatus, VoiceOption } from "@/lib/types";
@@ -49,6 +51,7 @@ export default function Home() {
   const [jobId, setJobId] = useState("");
   const [dragging, setDragging] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const progressRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const cached = voiceCacheGet();
@@ -84,6 +87,20 @@ export default function Home() {
     setVoice(voices[0].id);
   }, [voices, voice]);
 
+  // all'avvio il lavoro e' visibile subito: porto la barra sotto gli occhi
+  useEffect(() => {
+    if (jobId) progressRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+  }, [jobId]);
+  // Se la pagina viene ricaricata a lavoro in corso, la barra ricompare:
+  // il lavoro e' salvato, non deve sembrare sparito.
+  useEffect(() => {
+    void listJobs()
+      .then((jobs) => {
+        const active = jobs.find((j) => ["queued", "extract", "transcribe", "translate", "tts", "mix"].includes(j.stage));
+        if (active) setJobId((cur) => cur || active.id);
+      })
+      .catch(() => {});
+  }, []);
   const pickFile = useCallback((f: File | null) => {
     setError("");
     if (!f) return;
@@ -116,9 +133,15 @@ export default function Home() {
       const name = decodeURIComponent(new URL(raw, location.origin).pathname.split("/").pop() || "video.mp4");
       pickFile(new File([blob], name.includes(".") ? name : `${name}.mp4`, { type }));
     } catch (e) {
-      setError(
-        `Non riesco a scaricare il link: ${(e as Error).message}. Scarica il file e caricalo con "Scegli file".`,
-      );
+      const raw2 = (e as Error).message || "errore sconosciuto";
+      const help = /youtube|youtu\.be|tiktok|instagram|facebook/i.test(raw)
+        ? "I link YouTube/TikTok/Instagram non sono supportati: scarica il file sul dispositivo e caricalo con &quot;Scegli file&quot;."
+        : /troppo grande|MAX_MB/i.test(raw2)
+          ? `Il file supera ${MAX_MB} MB: scaricalo e carica una versione piu' leggera (o a 720p).`
+          : /non e' un file|tipo/i.test(raw2)
+            ? "Il link non punta a un file video/audio diretto (spesso e' una pagina web): serve un indirizzo che finisca in .mp4, .webm, .mp3."
+            : "Non riesco a scaricare il link. Se la pagina non e' pubblica o richiede un login, scarica il file e caricalo con &quot;Scegli file&quot;.";
+      setError(`${help} (Dettaglio: ${raw2})`);
     } finally {
       setFetching(false);
     }
@@ -406,39 +429,31 @@ export default function Home() {
           </span>
         </div>
         {error && <div className="rounded-lg border border-red-900 bg-red-950/50 p-3 text-sm text-red-200">{error}</div>}
-        <div className="flex flex-wrap gap-3">
-          <button
-            type="button"
-            onClick={() => go(true)}
-            disabled={busy}
-            className="rounded-xl bg-gradient-to-r from-sky-500 to-indigo-500 px-5 py-2.5 text-sm font-semibold text-white shadow-lg shadow-sky-900/40 hover:brightness-110 disabled:opacity-50"
-          >
-            {busy ? "Avvio…" : "Doppia in italiano + SRT"}
-          </button>
-          <button
-            type="button"
-            onClick={() => go(false)}
-            disabled={busy}
-            className="rounded-xl border border-zinc-700 px-5 py-2.5 text-sm font-semibold hover:bg-zinc-800 disabled:opacity-50"
-          >
-            Solo sottotitoli SRT
-          </button>
+
+        <div ref={progressRef}>
+          {jobId ? (
+            <JobProgress jobId={jobId} onReset={() => setJobId("")} />
+          ) : (
+            <div className="flex flex-wrap gap-3">
+              <button
+                type="button"
+                onClick={() => void go(true)}
+                disabled={busy}
+                className="rounded-xl bg-gradient-to-r from-sky-500 to-indigo-500 px-5 py-2.5 text-sm font-semibold text-white shadow-lg shadow-sky-900/40 hover:brightness-110 disabled:opacity-50"
+              >
+                {busy ? "Avvio…" : "Doppia in italiano + SRT"}
+              </button>
+              <button
+                type="button"
+                onClick={() => void go(false)}
+                disabled={busy}
+                className="rounded-xl border border-zinc-700 px-5 py-2.5 text-sm font-semibold hover:bg-zinc-800 disabled:opacity-50"
+              >
+                Solo sottotitoli SRT
+              </button>
+            </div>
+          )}
         </div>
-        {jobId && (
-          <div className="rounded-xl border border-emerald-900 bg-emerald-950/40 p-4 text-sm">
-            <div className="font-medium text-emerald-200">Lavoro avviato.</div>
-            <p className="mt-1 text-xs text-emerald-100/70">
-              L&apos;elaborazione avviene in questa scheda: lasciala aperta. Segui l&apos;avanzamento e scarica i file
-              nello Storico.
-            </p>
-            <Link
-              href={`/history?job=${jobId}`}
-              className="mt-2 inline-block rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-emerald-950 hover:bg-emerald-400"
-            >
-              Apri il lavoro →
-            </Link>
-          </div>
-        )}
         <p className="text-xs text-zinc-500">
           Tempi indicativi: 1 minuto di video ≈ 1–3 minuti di elaborazione (la prima volta il browser scarica il motore
           video, ~32 MB).

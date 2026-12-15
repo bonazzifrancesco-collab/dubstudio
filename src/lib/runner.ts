@@ -19,7 +19,7 @@ import {
 } from "./orchestrator";
 import { buildSrt, extractDubbedAudio, mixDubbing, muxToMp4, probeMedia, type MediaInfo } from "./pipeline";
 import { attachResults, getArtifactBlob, putArtifact } from "./storage";
-import type { Cue, Job } from "./types";
+import { STAGE_HINTS, STAGE_NAMES, type Cue, type Job } from "./types";
 
 export type Keys = Partial<Record<"groq" | "gemini", string>>;
 
@@ -47,10 +47,35 @@ function slug(name: string) {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-function friendlyError(e: unknown): string {
-  const msg = (e as Error)?.message || String(e);
-  if (/webassembly|memory|out of memory|Aborted|RangeError/i.test(msg)) {
-    return `${msg} — il file è troppo grande per il browser: prova con un video più corto o a risoluzione più bassa.`;
+/** Traduce gli errori tecnici in indicazioni pratiche (con la causa originale). */
+export function friendlyError(e: unknown): string {
+  const raw = ((e as Error)?.message || String(e)).trim();
+  const msg = raw || "Errore sconosciuto.";
+  const cause = `\n\nDettaglio tecnico: ${msg.slice(0, 400)}`;
+  if (/out of memory|RangeError|Aborted|memory access|Cannot enlarge|wasm memory/i.test(msg)) {
+    return "La memoria del browser non basta per questo video. Prova con un file più corto o a 720p, chiudi altre schede e riprova." + cause;
+  }
+  if (/webassembly|ffmpeg-core|Failed to fetch dynamically imported module|motore video/i.test(msg)) {
+    return "Il motore video (ffmpeg.wasm) non si è caricato. Controlla la connessione, ricarica la pagina e riprova." + cause;
+  }
+  if (/nessun parlato|non contiene voci/i.test(msg)) {
+    return "Nel video non è stato riconosciuto parlato. Verifica che ci sia la voce (non solo musica) e che sia in una lingua supportata." + cause;
+  }
+  if (/rate.?limit|limite gratuito|quota/i.test(msg)) {
+    return "Hai raggiunto il limite gratuito del motore AI. Attendi qualche minuto e riprova: la trascrizione già fatta resta salvata." + cause;
+  }
+  // prima "manca la chiave", poi "la chiave e' rifiutata": messaggi diversi
+  if (/nessuna chiave|no_key|non configurata/i.test(msg)) {
+    return "Nessuna chiave AI impostata: aprine una gratuita (Groq o Gemini) e inseriscila in Impostazioni AI." + cause;
+  }
+  if (/401|403|invalid api key|chiave non valida|api key not valid/i.test(msg)) {
+    return "La chiave API è stata rifiutata. Controlla in Impostazioni AI che sia copiata intera e valida (premi Salva e verifica)." + cause;
+  }
+  if (/Rete|network|Failed to fetch|fetch failed|ECONN|timeout/i.test(msg)) {
+    return "Problema di rete durante l'elaborazione. Controlla la connessione e riprova dallo Storico." + cause;
+  }
+  if (/Nel video non|MP4|H\.264|non leggibile|Metadati/i.test(msg)) {
+    return "Formato non supportato dal browser. Converti il video in MP4 (H.264 + AAC) e riprova." + cause;
   }
   return msg;
 }
@@ -131,6 +156,7 @@ export async function startJob(input: StartInput): Promise<string> {
   }
 
   const { patch, close } = makePatcher(id, ownerToken);
+  let watchdog: ReturnType<typeof setInterval> | null = null;
 
   void (async () => {
     try {
@@ -154,12 +180,32 @@ export async function startJob(input: StartInput): Promise<string> {
         originalVolume: input.originalVolume,
         onSaveCues: (cues) => saveCues(id, title, cues),
       };
-      const emit: EmitFn = ({ stage, progress, note }) =>
+      // watchdog: se una fase resta muta troppo a lungo lo diciamo apertamente
+      let lastBeat = Date.now();
+      let lastStage = "extract";
+      const emit: EmitFn = ({ stage, progress, note }) => {
+        lastBeat = Date.now();
+        lastStage = stage;
         void patch({ stage: stage as Job["stage"], progress: Math.round(progress * 100), note });
+      };
+      watchdog = setInterval(() => {
+        const silent = Math.round((Date.now() - lastBeat) / 1000);
+        if (silent < 120) return;
+        void patch({
+          note:
+            "Ancora al lavoro nella fase " + (STAGE_NAMES[lastStage] || lastStage) + " da " + silent +
+            " secondi. " + (STAGE_HINTS[lastStage] || "") +
+            " Se resta fermo cosi' a lungo, conviene riprovare: la trascrizione gia' fatta non va persa.",
+        });
+        // non ripetere il messaggio ogni 5 secondi
+        lastBeat = Date.now() - 60_000;
+      }, 5000);
 
       await runPipeline(id, title, opts, media.durationMs, dubbed, emit, patch);
+      if (watchdog) clearInterval(watchdog);
       close();
     } catch (e) {
+      if (watchdog) clearInterval(watchdog);
       console.error("[dubstudio] job fallito", e);
       const saved = await getCues(id).catch(() => null);
       const message = friendlyError(e);

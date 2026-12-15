@@ -105,6 +105,26 @@ export interface Job {
   deletedAt?: number;
 }
 
+/** Nomi leggibili delle fasi (per i messaggi di avanzamento). */
+export const STAGE_NAMES: Record<string, string> = {
+  queued: "in coda",
+  extract: "estrazione audio",
+  transcribe: "riconoscimento voce",
+  translate: "traduzione",
+  tts: "sintesi vocale",
+  mix: "mix e mux",
+  render: "render finale",
+};
+
+/** Cosa succede, in parole semplici, in ogni fase. */
+export const STAGE_HINTS: Record<string, string> = {
+  extract: "Si sta leggendo il video e preparando l'audio.",
+  transcribe: "L'AI sta ascoltando il video e scrivendo le battute.",
+  translate: "Le battute vengono adattate in italiano.",
+  tts: "Le battute italiane diventano voce.",
+  mix: "La voce viene unita a musiche ed effetti originali.",
+  render: "I sottotitoli vengono impressi nel video.",
+};
 export const STAGES: { id: JobStage; label: string }[] = [
   { id: "extract", label: "Estrazione audio" },
   { id: "transcribe", label: "Riconoscimento voce" },
