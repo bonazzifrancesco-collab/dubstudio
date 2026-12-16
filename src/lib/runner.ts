@@ -62,6 +62,12 @@ export function friendlyError(e: unknown): string {
   if (/nessun parlato|non contiene voci/i.test(msg)) {
     return "Nel video non è stato riconosciuto parlato. Verifica che ci sia la voce (non solo musica) e che sia in una lingua supportata." + cause;
   }
+  if (/model_unavailable|no longer available|is not found|NOT_FOUND/i.test(msg)) {
+    return (
+      "Il modello AI configurato non è più disponibile (Google ha ritirato gemini-2.5-flash). " +
+      "Ricarica la pagina con Ctrl+F5: l'app usa ora il modello corrente. Il lavoro già fatto non si ripete." + cause
+    );
+  }
   if (/rate.?limit|limite gratuito|quota/i.test(msg)) {
     return "Hai raggiunto il limite gratuito del motore AI. Attendi qualche minuto e riprova: la trascrizione già fatta resta salvata." + cause;
   }

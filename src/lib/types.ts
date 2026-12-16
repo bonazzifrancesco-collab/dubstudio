@@ -146,9 +146,12 @@ export const STAGES: { id: JobStage; label: string }[] = [
 ];
 
 export const GROQ_WHISPER = "whisper-large-v3-turbo";
-export const GEMINI_ASR = "gemini-2.5-flash";
+// Gemini 2.5 Flash non e' piu' disponibile per i nuovi account (Google risponde
+// 404 "no longer available to new users"). Per la trascrizione uso l'alias
+// "-latest" del modello lite: non viene ritirato come i nomi con la versione.
+export const GEMINI_ASR = "gemini-flash-lite-latest";
 export const GROQ_TRANSLATE = "llama-3.3-70b-versatile";
-export const GEMINI_TRANSLATE = "gemini-2.5-flash";
+export const GEMINI_TRANSLATE = "gemini-3.5-flash-lite";
 
 export const GROQ_URL = "https://api.groq.com/openai/v1";
 export const GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta";

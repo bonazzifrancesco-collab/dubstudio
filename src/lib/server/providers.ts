@@ -26,19 +26,23 @@ export class ProviderError extends Error {
 }
 
 export function normalizeProviderError(e: unknown): ProviderError {
-  if (e instanceof ProviderError) return e;
-  const msg = e instanceof Error ? e.message : String(e);
-  if (/api key not valid|API_KEY_INVALID|invalid api key|auth/i.test(msg)) {
+  const status = e instanceof ProviderError ? e.status : 502;
+  const msg = (e instanceof Error ? e.message : String(e)) || "Errore sconosciuto";
+  if (/no longer available|NOT_FOUND|is not found|not supported for/i.test(msg)) {
+    return new ProviderError("model_unavailable", "Modello AI non piu' disponibile: aggiorna la pagina e riprova.", 502);
+  }
+  if (/api key not valid|API_KEY_INVALID|invalid api key|PERMISSION_DENIED|auth|Whisper \(Groq\) 401/i.test(msg)) {
     return new ProviderError("bad_key", "Chiave API non valida: controlla le Impostazioni.", 400);
   }
-  if (/429|rate.?limit|quota|resource_exhausted/i.test(msg)) {
+  if (/429|rate.?limit|quota exceeded|resource_exhausted/i.test(msg)) {
     return new ProviderError(
       "rate_limit",
-      "Limite gratuito raggiunto (Groq/Gemini). Attendi qualche minuto o cambia chiave.",
+      "Limite gratuito raggiunto (Groq/Gemini). Riprovo automaticamente tra poco.",
       429,
     );
   }
-  return new ProviderError("provider_error", msg.slice(0, 600));
+  if (e instanceof ProviderError) return e;
+  return new ProviderError("provider_error", msg.slice(0, 600), status);
 }
 
 function timeoutSignal(ms: number) {
@@ -57,13 +61,22 @@ export interface Captured<T> {
  * risposta e' un errore (429, 500…), cosi' chi chiama puo' applicare l'attesa
  * automatica invece di interrompere il doppiaggio.
  */
+/**
+ * Copia dell'errore con messaggio pulito (senza il JSON grezzo con status/code).
+ * Serve a classificare bene: prima un 404 "model not found" conteneva la parola
+ * "quota" nel corpo e veniva mostrato come "limite gratuito raggiunto".
+ */
+function cleanProviderError(e: ProviderError): ProviderError {
+  return normalizeProviderError(e);
+}
+
 export async function capture<T>(run: () => Promise<T>): Promise<Captured<T>> {
   try {
     return { status: 200, text: "", headers: new Headers(), value: await run() };
   } catch (e) {
     if (!(e instanceof ProviderError)) throw e;
-    const headers = new Headers();
-    return { status: e.status, text: e.message, headers, value: undefined };
+    const clean = cleanProviderError(e);
+    return { status: clean.status, text: clean.message, headers: new Headers(), value: undefined };
   }
 }
 
