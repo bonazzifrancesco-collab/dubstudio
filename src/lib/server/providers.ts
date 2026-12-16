@@ -45,6 +45,28 @@ function timeoutSignal(ms: number) {
   return AbortSignal.timeout(ms);
 }
 
+export interface Captured<T> {
+  status: number;
+  text: string;
+  headers: Headers;
+  value?: T;
+}
+
+/**
+ * Esegue una chiamata al motore e restituisce stato/corpo anche quando la
+ * risposta e' un errore (429, 500…), cosi' chi chiama puo' applicare l'attesa
+ * automatica invece di interrompere il doppiaggio.
+ */
+export async function capture<T>(run: () => Promise<T>): Promise<Captured<T>> {
+  try {
+    return { status: 200, text: "", headers: new Headers(), value: await run() };
+  } catch (e) {
+    if (!(e instanceof ProviderError)) throw e;
+    const headers = new Headers();
+    return { status: e.status, text: e.message, headers, value: undefined };
+  }
+}
+
 export function resolveKey(engine: Engine, bodyKey: unknown): string {
   const fromBody = typeof bodyKey === "string" && bodyKey.trim().length > 10 ? bodyKey.trim() : "";
   if (fromBody) {

@@ -14,11 +14,12 @@ import {
   transcribePhase,
   translatePhase,
   ttsPhase,
+  type CuesOutput,
   type EmitFn,
   type RunOptions,
 } from "./orchestrator";
 import { buildSrt, extractDubbedAudio, mixDubbing, muxToMp4, probeMedia, type MediaInfo } from "./pipeline";
-import { attachResults, getArtifactBlob, putArtifact } from "./storage";
+import { attachResults, getArtifactBlob, getSource, keepSource, putArtifact } from "./storage";
 import { STAGE_HINTS, STAGE_NAMES, type Cue, type Job } from "./types";
 
 export type Keys = Partial<Record<"groq" | "gemini", string>>;
@@ -96,6 +97,35 @@ export function friendlyError(e: unknown): string {
   return msg;
 }
 
+/** Motivi per cui un job puo' ripartire da solo dopo un'attesa (limite gratuito). */
+export function resumeDelayMs(message: string): number | null {
+  if (!/limite gratuito|rate.?limit|quota|429/i.test(message)) return null;
+  const m = message.match(/riprendo tra\s+(\d+)\s*s/i);
+  const seconds = m ? Number(m[1]) : 65;
+  return Math.min(Math.max(seconds, 15), 900) * 1000 + 2_000;
+}
+
+/** Impronta del file: serve a riprendere lo stesso video dalla memoria locale. */
+export async function fileKey(file: File): Promise<string> {
+  const buf = new Uint8Array(await file.slice(0, 65536).arrayBuffer());
+  let h = 0x811c9dc5;
+  for (let i = 0; i < buf.length; i++) {
+    h ^= buf[i];
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return `${file.size.toString(36)}-${h.toString(36)}`;
+}
+
+/** Come si riprende un'interruzione: attesa automatica o intervento dell'utente. */
+export function recoveryOf(e: unknown): Job["recovery"] {
+  const message = ((e as Error)?.message || String(e)).trim();
+  const delay = resumeDelayMs(message);
+  if (delay) return { kind: "auto", resumeAt: Date.now() + delay, reason: "limite" };
+  if (/memoria del browser|Memoria|out of memory|RangeError/i.test(message)) return { kind: "shorter", reason: "memoria" };
+  if (/chiave|401|403|api key/i.test(message)) return { kind: "keys", reason: "chiave" };
+  return { kind: "retry", reason: "errore" };
+}
+
 /** Stato e coda di salvataggio delle fasi (scrittura al massimo ogni secondo). */
 function makePatcher(id: string, ownerToken: string) {
   let savedAt = 0;
@@ -170,11 +200,17 @@ export async function startJob(input: StartInput): Promise<string> {
   } catch (e) {
     console.warn("[dubstudio] stato non salvato su Firestore: procedo in locale", e);
   }
+  // il video originale resta in locale: serve per riprendere dopo un limite o un refresh
+  await keepSource(id, file);
 
   const { patch, close } = makePatcher(id, ownerToken);
   let watchdog: ReturnType<typeof setInterval> | null = null;
 
-  void (async () => {
+  /**
+   * Esegue le fasi. Se si ferma per il limite gratuito, programma la ripresa
+   * automatica: nessun clic necessario, e senza rifare il lavoro gia' fatto.
+   */
+  async function runAttempt(startAt: "auto" | "translate") {
     try {
       await patch({ stage: "extract", progress: 1, note: "Leggo il file e carico il motore video…" }, true);
       const media: MediaInfo = await withTimeout(
@@ -217,27 +253,94 @@ export async function startJob(input: StartInput): Promise<string> {
         lastBeat = Date.now() - 60_000;
       }, 5000);
 
-      await runPipeline(id, title, opts, media.durationMs, dubbed, emit, patch);
+      await runPipeline(id, title, opts, media.durationMs, dubbed, emit, patch, startAt);
       if (watchdog) clearInterval(watchdog);
       close();
+      return;
     } catch (e) {
       if (watchdog) clearInterval(watchdog);
-      console.error("[dubstudio] job fallito", e);
       const saved = await getCues(id).catch(() => null);
       const message = friendlyError(e);
+      const recovery = recoveryOf(e);
+      const haTesti = Boolean(saved?.cues?.length);
+      const hasTranslateDone = Boolean(job.results?.srt);
+      if (recovery?.kind === "auto" && dubbed) {
+        // limite gratuito: fermo il job in attesa e riparto da solo
+        const resumeAt = recovery.resumeAt ?? Date.now() + 60_000;
+        const note =
+          `Limite gratuito del motore AI raggiunto: riprendo da solo alle ${new Date(resumeAt).toLocaleTimeString("it-IT")}` +
+          (hasTranslateDone ? " dal mix (trascrizione e traduzione gia' salvate)." : haTesti ? " dalla traduzione." : ".") +
+          " Puoi lasciare la scheda aperta.";
+        console.warn("[dubstudio] attesa per limite gratuito", message);
+        await patch({ stage: "error", note, error: { stage: "extract", code: "rate_limit", message }, recovery, resumeAt }, true);
+        close();
+        setTimeout(() => {
+          if (document.visibilityState === "hidden") return; // scheda chiusa: nessun lavoro fantasma
+          closeSoon(id, ownerToken, dubbed, haTesti);
+        }, Math.max(0, resumeAt - Date.now()));
+        return;
+      }
+      console.error("[dubstudio] job fallito", e);
       await patch(
         {
           stage: "error",
-          note: saved?.cues?.length ? "La trascrizione è salvata: puoi riprovare voce e mix dallo Storico." : "",
+          note: haTesti ? "La trascrizione è salvata: puoi riprendere dallo Storico senza rifare tutto." : "",
           error: { stage: "extract", code: "failed", message },
+          recovery,
+          resumeAt: undefined,
         },
         true,
       );
       close();
     }
-  })();
+  }
+
+  function closeSoon(jobId: string, token: string, withDubbing: boolean, fromTranslate: boolean) {
+    const { patch: p2, close: c2 } = makePatcher(jobId, token);
+    void (async () => {
+      await p2({ stage: "extract", progress: 10, note: "Riprendo dopo il limite gratuito…", error: undefined, resumeAt: undefined, recovery: undefined }, true);
+      const media = await probeMedia(file).catch(() => null);
+      const opts: RunOptions = {
+        jobId,
+        title,
+        file,
+        media: media || { durationMs: 0, hasVideo: false },
+        voice: input.voice,
+        keys: input.keys,
+        duckDb: input.duckDb,
+        originalVolume: input.originalVolume,
+        onSaveCues: (cues) => saveCues(jobId, title, cues),
+      };
+      const emit: EmitFn = ({ stage, progress, note }) => {
+        void p2({ stage: stage as Job["stage"], progress: Math.round(progress * 100), note });
+      };
+      try {
+        await runPipeline(jobId, title, opts, media?.durationMs || 0, withDubbing, emit, p2, fromTranslate ? "translate" : "auto");
+        c2();
+      } catch (err) {
+        const message = friendlyError(err);
+        const again = recoveryOf(err);
+        await p2(
+          {
+            stage: "error",
+            note: "Si è fermato di nuovo: riprova dallo Storico, i testi già riconosciuti restano salvati.",
+            error: { stage: "extract", code: failedCode(again), message },
+            recovery: again,
+          },
+          true,
+        );
+        c2();
+      }
+    })();
+  }
+
+  void runAttempt("auto");
 
   return id;
+}
+
+function failedCode(r: Job["recovery"]): string {
+  return r?.kind === "auto" ? "rate_limit" : r?.kind === "keys" ? "bad_key" : "failed";
 }
 
 function withTimeout<T>(p: Promise<T>, ms: number, message: string): Promise<T> {
@@ -254,10 +357,23 @@ async function runPipeline(
   dubbed: boolean,
   emit: EmitFn,
   patch: Patcher,
+  startAt: "auto" | "translate" = "auto",
 ) {
-  const { audio, original } = await extractPhase(opts, emit);
-  const t = await transcribePhase(opts, audio, emit);
-  const tr = await translatePhase(opts, t.cues, emit);
+  let tr: CuesOutput;
+  let original: Blob | null = null;
+  if (startAt === "translate") {
+    // ripresa: i testi originali sono gia' salvati, salto estrazione/riconoscimento
+    const saved = await getCues(id);
+    if (!saved?.cues?.length) throw new Error("Trascrizione non piu' disponibile: ricomincia dal file.");
+    emit({ stage: "translate", progress: 0.55, note: "Riprendo dalla traduzione (trascrizione gia' salvata)…" });
+    tr = await translatePhase(opts, saved.cues, emit);
+    original = (await extractPhase(opts, () => {})).original;
+  } else {
+    const ex = await extractPhase(opts, emit);
+    original = ex.original;
+    const t = await transcribePhase(opts, ex.audio, emit);
+    tr = await translatePhase(opts, t.cues, emit);
+  }
   await patch({ cues: tr.cues.length }, true);
 
   if (!dubbed) {
@@ -290,6 +406,71 @@ async function runPipeline(
   const results = { videoMp3: videoArt, srt: srtArt };
   await attachResults(id, results);
   await patch({ stage: "done", progress: 100, cues: tr.cues.length, note: "Doppiaggio completato.", results }, true);
+}
+
+/**
+ * Riprende un lavoro interrotto (limite gratuito, refresh, scheda chiusa).
+ * - se trascrizione + traduzione sono salvate, rifa solo voce e mix;
+ * - se la traduzione manca, riparte dalla traduzione dei testi originali;
+ * - se manca anche la trascrizione, ricomincia dal video conservato in locale.
+ */
+export async function resumeJob(job: Job, keys: Keys): Promise<"mix" | "translate" | "auto"> {
+  const file = await getSource(job.id);
+  if (!file) {
+    throw new Error(
+      "Il video originale non è più in memoria in questo browser: non posso riprendere da solo. " +
+        "Ricarica lo stesso file: trascrizione e traduzione già fatte restano valide.",
+    );
+  }
+  const meta = await getCues(job.id);
+  const hasOriginal = Boolean(meta?.cues?.length);
+  // la traduzione e' salvata quando esiste gia' il file SRT del lavoro
+  const hasTranslation = Boolean(job.results?.srt);
+  await updateJob(job.id, { resumeAt: undefined, recovery: undefined }).catch(() => {});
+  if (hasTranslation) {
+    await redoMix(job, new File([file], job.title, { type: file.type || "video/mp4" }), keys, () => {});
+    return "mix";
+  }
+  const token: string = ownerTokenOf(job.id) || job.ownerToken || "";
+  const { patch, close } = makePatcher(job.id, token);
+  await patch(
+    {
+      stage: "translate",
+      progress: 55,
+      note: hasOriginal
+        ? "Riprendo dalla traduzione (trascrizione già salvata)…"
+        : "Riprendo la lavorazione dall'inizio: trascrizione ancora da fare.",
+      error: undefined,
+      resumeAt: undefined,
+      recovery: undefined,
+    },
+    true,
+  );
+  const media = await probeMedia(new File([file], job.title, { type: file.type || "video/mp4" })).catch(() => null);
+  const opts: RunOptions = {
+    jobId: job.id,
+    title: job.title,
+    file: new File([file], job.title, { type: file.type || "video/mp4" }),
+    media: media || { durationMs: job.durationMs || 0, hasVideo: false },
+    voice: job.voice,
+    keys,
+    duckDb: job.duckDb,
+    originalVolume: job.originalVolume,
+    onSaveCues: (cues) => saveCues(job.id, job.title, cues),
+  };
+  try {
+    await runPipeline(job.id, job.title, opts, media?.durationMs || job.durationMs || 0, true, () => {}, patch, hasOriginal ? "translate" : "auto");
+    close();
+    return hasOriginal ? "translate" : "auto";
+  } catch (e) {
+    const again = recoveryOf(e);
+    await patch(
+      { stage: "error", note: "Si è fermato di nuovo: i testi già riconosciuti restano salvati.", error: { stage: "extract", code: failedCode(again), message: friendlyError(e) }, recovery: again },
+      true,
+    );
+    close();
+    throw e;
+  }
 }
 
 /** Ricostruisce il video doppiato dai cue già salvati (senza rifare trascrizione/traduzione). */

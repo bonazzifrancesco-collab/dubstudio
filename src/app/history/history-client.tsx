@@ -6,8 +6,16 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { deleteCues, getCues } from "@/lib/cueStore";
 import { deleteJob, getJob, listJobs } from "@/lib/jobs";
 import { loadKeys } from "@/lib/keys";
-import { redoMix, renderSubtitled } from "@/lib/runner";
-import { downloadArtifact, KIND_LABEL, localArtifact, previewUrl, readResults, type ResultKey } from "@/lib/storage";
+import { redoMix, renderSubtitled, resumeJob } from "@/lib/runner";
+import {
+  downloadArtifact,
+  keepSource,
+  KIND_LABEL,
+  localArtifact,
+  previewUrl,
+  readResults,
+  type ResultKey,
+} from "@/lib/storage";
 import { STAGES, type Cue, type Job } from "@/lib/types";
 
 function humanSize(bytes: number) {
@@ -101,6 +109,29 @@ export default function HistoryClient() {
       await downloadArtifact(id, key, name);
     } catch (e) {
       setMessage((e as Error).message);
+    }
+  }
+
+  /** Ripresa completa: dal punto giusto, senza chiedere di ricaricare il video. */
+  async function doResume() {
+    if (!job) return;
+    setBusy(true);
+    setMessage("");
+    try {
+      const keys = await loadKeys();
+      if (origFile) await keepSource(job.id, origFile);
+      const from = await resumeJob(job, keys);
+      await refresh();
+      setMessage(
+        from === "mix"
+          ? "Doppiaggio ripreso da voce e mix: trascrizione e traduzione erano già salvate."
+          : "Lavoro ripreso e portato a termine.",
+      );
+    } catch (e) {
+      setMessage((e as Error).message);
+      await refresh();
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -294,9 +325,11 @@ export default function HistoryClient() {
                 {(job.stage === "error" || job.note?.includes("riprovare")) && (
                   <div className="mt-3 rounded-lg border border-zinc-800 bg-zinc-950/60 p-3">
                     <p className="text-xs text-zinc-400">
-                      Riprendi: scegli lo stesso video originale per rifare solo sintesi, mix e mux (la trascrizione è già salvata).
+                      {job.recovery?.kind === "auto"
+                        ? "In pausa per il limite gratuito: riparte da solo, oppure premi Riprendi adesso."
+                        : "Riprendi da dove sono arrivato: trascrizione e traduzione già fatte non si rifanno. Il video originale è in memoria in questo browser; se l'hai cancellata dai dati del sito, ricaricalo qui."}
                     </p>
-                    <div className="mt-2 flex items-center gap-2">
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
                       <input
                         ref={inputRef}
                         type="file"
@@ -306,11 +339,19 @@ export default function HistoryClient() {
                       />
                       <button
                         type="button"
-                        onClick={doRedo}
+                        onClick={() => doResume()}
                         disabled={busy}
                         className="rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-emerald-950 hover:bg-emerald-400 disabled:opacity-50"
                       >
-                        {busy ? "Elaboro�?�" : "Ricostruisci doppiaggio"}
+                        {busy ? "Riprendo…" : job.recovery?.kind === "auto" ? "Riprendi adesso" : "Riprendi il lavoro"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={doRedo}
+                        disabled={busy}
+                        className="rounded-lg border border-zinc-700 px-3 py-1.5 text-xs font-semibold hover:bg-zinc-800 disabled:opacity-50"
+                      >
+                        Rifai solo voce e mix
                       </button>
                     </div>
                   </div>

@@ -205,3 +205,28 @@ export async function attachResults(jobId: string, results: JobResults) {
     console.warn("[dubstudio] results non salvati su Firestore", e);
   }
 }
+
+/**
+ * Conserva il VIDEO ORIGINALE in locale: senza di esso un lavoro interrotto
+ * (limite gratuito, ricarica della pagina) non si puo' riprendere senza
+ * ricaricare il file a mano.
+ */
+export async function keepSource(jobId: string, file: Blob) {
+  try {
+    await idbPut(`${jobId}/source`, file);
+  } catch (e) {
+    console.warn("[dubstudio] video originale non conservato in locale", e);
+  }
+}
+
+export async function getSource(jobId: string): Promise<Blob | null> {
+  try {
+    return await idbGet(`${jobId}/source`);
+  } catch {
+    return null;
+  }
+}
+
+export async function dropSource(jobId: string) {
+  await idbDelete(`${jobId}/source`).catch(() => {});
+}

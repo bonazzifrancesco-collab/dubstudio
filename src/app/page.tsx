@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { voiceCacheGet, voiceCacheSet } from "@/lib/cueStore";
 import { describeProvider, loadKeys, pickProvider, saveKeys, type Keys } from "@/lib/keys";
 import { JobProgress } from "./job-progress";
+import { QuotaPanel } from "./quota-panel";
 import { listJobs } from "@/lib/jobs";
 import { KeyVault } from "./key-vault";
 import { startJob } from "@/lib/runner";
@@ -454,6 +455,7 @@ export default function Home() {
             </div>
           )}
         </div>
+        <QuotaPanel />
         <p className="text-xs text-zinc-500">
           Tempi indicativi: 1 minuto di video ≈ 1–3 minuti di elaborazione (la prima volta il browser scarica il motore
           video, ~32 MB).

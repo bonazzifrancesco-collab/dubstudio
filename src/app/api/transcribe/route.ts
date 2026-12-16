@@ -1,21 +1,29 @@
 import { NextResponse } from "next/server";
 import {
+  capture,
   geminiTranscribe,
   groqWhisper,
   normalizeProviderError,
   resolveKey,
+  type Captured,
   type KeyMap,
 } from "@/lib/server/providers";
+import { parseRetryMs, withRateLimit } from "@/lib/limits";
 import type { Cue } from "@/lib/types";
 
 export const maxDuration = 60;
+
+/** Tipo di ritorno delle chiamate di trascrizione ritentabili. */
+type AsrOut = { language: string; cues: Cue[] };
 
 /**
  * Riconoscimento vocale.
  * - Un audio (campo "audio", formato storico) oppure più segmenti consecutivi
  *   in una sola richiesta (campi "audio0", "audio1", …): ogni segmento viene
- *   trascritto con il suo offset reale e i testi vengono uniti, così una sola
- *   chiamata copre più minuti di video (meno rischio di sforare i limiti Groq).
+ *   trascritto con il suo offset reale e i testi vengono uniti.
+ * - Se il motore gratuito risponde 429 (Groq: 10 richieste/minuto), la stessa
+ *   richiesta viene ritentata NEL SERVER dopo l'attesa indicata: al browser
+ *   arriva una risposta valida, non un errore.
  */
 export async function POST(req: Request) {
   try {
@@ -42,19 +50,37 @@ export async function POST(req: Request) {
     const order: ("groq" | "gemini")[] =
       wanted === "groq" || wanted === "gemini" ? [wanted] : keys.groq ? ["groq", "gemini"] : ["gemini", "groq"];
 
+    // Vercel concede 60 s: se devo aspettare piu' che posso, meglio dirlo al
+    // browser che lo riprende lui (dopo il conto alla rovescia).
+    const startedAt = Date.now();
+    const budgetMs = 45_000;
+    let waitedMs = 0;
+
     const errors: string[] = [];
     for (const provider of order) {
       if (!keys[provider]) continue;
+      const hasFallback = order.some((p) => p !== provider && Boolean(keys[p]));
+      const key = resolveKey(provider, keys[provider]);
+      const cues: Cue[] = [];
+      let language = "und";
+      let offset = baseOffset;
       try {
-        const key = resolveKey(provider, keys[provider]);
-        const cues: Cue[] = [];
-        let language = "und";
-        let offset = baseOffset;
         for (const blob of blobs) {
-          const out =
-            provider === "groq"
-              ? await groqWhisper(key, blob, { filename: "chunk.mp3" })
-              : await geminiTranscribe(key, blob, 0);
+          const out = await withRateLimit<AsrOut>(
+            provider,
+            "asr",
+            (): Promise<Captured<AsrOut>> =>
+              capture(() =>
+                provider === "groq" ? groqWhisper(key, blob, { filename: "chunk.mp3" }) : geminiTranscribe(key, blob, 0),
+              ),
+            {
+              // se c'e' un altro motore, non aspetto qui: passo subito a quello
+              maxWaitMs: hasFallback ? 0 : Math.max(budgetMs - (Date.now() - startedAt), 0),
+              onWait: (info) => {
+                waitedMs += info.waitMs;
+              },
+            },
+          );
           language = out.language || language;
           for (const c of out.cues) {
             cues.push({
@@ -68,18 +94,16 @@ export async function POST(req: Request) {
           const lastEnd = out.cues.reduce((m, c) => Math.max(m, c.end), 0);
           offset = offset + (lastEnd || 0);
         }
-        return NextResponse.json({
-          language,
-          cues,
-          segmentsReturned: blobs.length,
-          provider,
-        });
+        return NextResponse.json({ language, cues, segmentsReturned: blobs.length, provider, waitedMs });
       } catch (e) {
         const err = normalizeProviderError(e);
         errors.push(`${provider}: ${err.message}`);
-        // chiave non valida o limite raggiunto: provo l'altro motore se c'è
         if (provider !== order[order.length - 1]) continue;
-        return NextResponse.json({ error: errors.join(" | "), code: err.code }, { status: err.status });
+        const retryAfter = parseRetryMs(undefined, err.message);
+        return NextResponse.json(
+          { error: errors.join(" | "), code: err.code, retryAfterMs: retryAfter ?? undefined },
+          { status: err.status, headers: retryAfter ? { "Retry-After": String(Math.ceil(retryAfter / 1000)) } : {} },
+        );
       }
     }
     const missing = order.filter((p) => !keys[p]).map((p) => (p === "groq" ? "Groq" : "Gemini"));

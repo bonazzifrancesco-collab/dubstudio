@@ -71,6 +71,14 @@ export interface JobError {
   message: string;
 }
 
+/** Come riprendere un lavoro interrotto. */
+export interface JobRecovery {
+  /** auto = attesa + ripresa da sola; retry/keys/shorter = serve l'utente */
+  kind: "auto" | "retry" | "keys" | "shorter";
+  resumeAt?: number;
+  reason?: "limite" | "memoria" | "chiave" | "errore";
+}
+
 export interface JobResults {
   videoMp3?: { url: string; size: number; name: string };
   srt?: { url: string; size: number; name: string };
@@ -99,6 +107,10 @@ export interface Job {
   tracks: "auto" | "dual";
   cues: number;
   error?: JobError;
+  /** il job si e' fermato per il limite gratuito: riprende da solo a questo orario (ms) */
+  resumeAt?: number;
+  /** come si puo' riprendere dopo un'interruzione */
+  recovery?: JobRecovery;
   results?: JobResults;
   /** token segreto per leggere/cancellare il job senza account. */
   ownerToken?: string;

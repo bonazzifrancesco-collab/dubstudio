@@ -35,14 +35,25 @@ export async function synthesizeVoice(text: string, voice: string, rate = 1): Pr
 export async function synthesizeBatch(texts: string[], voice: string, rate = 1): Promise<(Uint8Array | null)[]> {
   if (!texts.length) return [];
   try {
-    const res = await fetch("/api/tts", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ items: texts.map((text) => ({ text, voice, rate })) }),
-    });
-    const data = (await res.json()) as { audios?: (string | null)[] };
-    const audios = Array.isArray(data.audios) ? data.audios : [];
-    return texts.map((_, i) => (audios[i] ? base64ToBytes(audios[i] as string) : null));
+    // Edge TTS a volte rifiuta le richieste ravvicinate (429/503): aspetto e
+    // riprovo lo stesso blocco, invece di lasciare righe senza voce.
+    for (let attempt = 0; ; attempt++) {
+      const res = await fetch("/api/tts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ items: texts.map((text) => ({ text, voice, rate })) }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { audios?: (string | null)[] };
+      const audios = Array.isArray(data.audios) ? data.audios : [];
+      if (res.ok && audios.length) {
+        return texts.map((_, i) => (audios[i] ? base64ToBytes(audios[i] as string) : null));
+      }
+      if ((res.status === 429 || res.status >= 500) && attempt < 4) {
+        await new Promise((r) => setTimeout(r, 3_000 * (attempt + 1)));
+        continue;
+      }
+      return texts.map(() => null);
+    }
   } catch {
     return texts.map(() => null);
   }

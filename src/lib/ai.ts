@@ -89,6 +89,8 @@ export async function translateCues(opts: {
   keys: Keys;
   context?: string;
   onProgress?: (done: number, total: number) => void;
+  /** messaggi di attesa leggibili in interfaccia (limite gratuito raggiunto) */
+  onNote?: (note: string) => void;
 }): Promise<string[]> {
   const { cues, keys, context } = opts;
   const out: string[] = new Array(cues.length).fill("");
@@ -105,14 +107,34 @@ export async function translateCues(opts: {
       for (const idx of batches) {
         if (idx.every((i) => out[i])) continue;
         const chunk = idx.map((i) => cues[i]);
-        const res = await postJson<{ translations?: string[]; error?: string }>("/api/translate", {
-          cues: chunk.map((c) => ({ start: c.start, end: c.end, original: c.original || c.text, text: c.text })),
-          engine,
-          keys: { [engine]: keys[engine] },
-          context,
-        });
-        if (!res.translations || res.translations.length !== idx.length) throw new Error("traduzione incompleta");
-        idx.forEach((ci, k) => (out[ci] = res.translations![k]));
+        // un lotto che sbatte contro il limite gratuito non deve far saltare
+        // tutta la traduzione: aspetto e riprovo lo stesso lotto.
+        let res: { translations?: string[]; error?: string } | null = null;
+        let waitMs = 20_000;
+        for (let attempt = 0; attempt < 12 && !res; attempt++) {
+          try {
+            res = await postJson<{ translations?: string[]; error?: string }>("/api/translate", {
+              cues: chunk.map((c) => ({ start: c.start, end: c.end, original: c.original || c.text, text: c.text })),
+              engine,
+              keys: { [engine]: keys[engine] },
+              context,
+            });
+          } catch (e) {
+            const msg = (e as Error).message || "";
+            if (!/429|limite|rate|quota/i.test(msg) || attempt === 11) throw e;
+            const until = Date.now() + waitMs;
+            while (Date.now() < until) {
+              const left = Math.ceil((until - Date.now()) / 1000);
+              opts.onNote?.(
+                `Limite gratuito del traduttore: riprendo da solo tra ${left} s · ${done}/${cues.length} righe già tradotte`,
+              );
+              await sleep(1_000);
+            }
+            waitMs = Math.min(waitMs * 1.5, 120_000);
+          }
+        }
+        if (!res?.translations || res.translations.length !== idx.length) throw new Error("traduzione incompleta");
+        idx.forEach((ci, k) => (out[ci] = res!.translations![k]));
         done += idx.length;
         opts.onProgress?.(done, cues.length);
       }

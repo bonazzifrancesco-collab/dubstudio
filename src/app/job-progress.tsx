@@ -166,10 +166,22 @@ export function JobProgress({ jobId, onReset }: { jobId: string; onReset: () => 
 
       {stage === "error" && (
         <div className="mt-3 rounded-lg border border-red-900 bg-red-950/40 p-3 text-xs text-red-100">
-          <div className="font-semibold">L&apos;elaborazione non e&apos; andata a buon fine</div>
+          <div className="font-semibold">
+            {job?.recovery?.kind === "auto" ? "In pausa: limite gratuito raggiunto" : "L'elaborazione non è andata a buon fine"}
+          </div>
           <p className="mt-1 whitespace-pre-wrap">{job?.error?.message || "Errore sconosciuto."}</p>
+          {job?.recovery?.kind === "auto" && (
+            <p className="mt-2 text-amber-200">
+              Riparti automatico tra <b>{Math.max(0, Math.ceil(((job?.recovery?.resumeAt || 0) - (now || 0)) / 1000))} s</b>: non
+              devi fare nulla, lascia aperta questa scheda. Quello che era già fatto non si ripete.
+            </p>
+          )}
           <p className="mt-2 text-red-200/80">
-            Suggerimento: ricarica se serve e riprova. Se il problema resta, apri lo Storico e copia il messaggio qui sopra.
+            {job?.recovery?.kind === "keys"
+              ? "Apri Impostazioni AI, correggi la chiave e premi Riprova."
+              : job?.recovery?.kind === "shorter"
+                ? "Il video è troppo pesante per questo browser: prova un file più corto o a 720p."
+                : "Dallo Storico premi Riprova: riprendo da dove ero arrivato, senza rifare trascrizione e traduzione."}
           </p>
         </div>
       )}

@@ -135,11 +135,51 @@ export async function transcribePhase(
     blobs.append("keys", JSON.stringify(o.keys));
 
     const sizeMb = (group.reduce((n, b) => n + b.size, 0) / (1024 * 1024)).toFixed(1);
-    const ask = async (blobsToSend: FormData) => {
-      const res = await fetch("/api/transcribe", { method: "POST", body: blobsToSend, signal }).catch((e) => {
-        throw new Error(`Rete: ${(e as Error).message}`);
-      });
-      return { res, data: (await res.json().catch(() => ({}))) as { cues?: Cue[]; segmentsReturned?: number; error?: string; code?: string } };
+    /** Invia il pacchetto; se il motore e' saturo (429) aspetta e riprova. */
+    const ask = async (blobsToSend: FormData, where = "Richiesta") => {
+      let waited = 0;
+      for (let attempt = 1; ; attempt++) {
+        const res = await fetch("/api/transcribe", { method: "POST", body: blobsToSend, signal }).catch((e) => {
+          throw new Error(`Rete: ${(e as Error).message}`);
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          cues?: Cue[];
+          segmentsReturned?: number;
+          error?: string;
+          code?: string;
+          retryAfterMs?: number;
+          waitedMs?: number;
+        };
+        waited += data.waitedMs || 0;
+        if (res.status !== 429) return { res, data, waited };
+
+        // Limite gratuito (Groq: 10 richieste/minuto): non e' un errore da
+        // mostrare, e' un'attesa. Il server usa i suoi 60 s; oltre, aspetto qui.
+        const waitMs = Math.min(
+          Math.max(data.retryAfterMs || Number(res.headers.get("retry-after")) * 1000 || 0, 15_000) + 1_000,
+          5 * 60_000,
+        );
+        if (attempt >= 14) throw new Error(`Limite gratuito del motore AI ancora attivo. ${data.error || ""}`);
+        const until = Date.now() + waitMs;
+        while (Date.now() < until) {
+          check(signal);
+          const left = Math.ceil((until - Date.now()) / 1000);
+          emit({
+            stage: "transcribe",
+            progress: from + (done / Math.max(1, total)) * (to - from),
+            note:
+              `Limite gratuito di Groq raggiunto (10 richieste/minuto): riprendo da solo tra ${left} s. ` +
+              `${where} ${parcels + 1}/${groups.length} · ${done}/${total} parti già fatte e salvate.`,
+          });
+          await new Promise((r) => setTimeout(r, 1_000));
+        }
+        emit({
+          stage: "transcribe",
+          progress: from + (done / Math.max(1, total)) * (to - from),
+          note: "Riprendo il riconoscimento voce…",
+        });
+        waited += waitMs;
+      }
     };
 
     const { res, data } = await ask(blobs);
@@ -156,11 +196,10 @@ export async function transcribePhase(
         fd.append("provider", "auto");
         fd.append("offsetMs", String(segments[firstOfPart].startMs));
         fd.append("keys", JSON.stringify(o.keys));
-        const r = await fetch("/api/transcribe", { method: "POST", body: fd, signal });
-        const d = (await r.json().catch(() => ({}))) as { cues?: Cue[]; segmentsReturned?: number; error?: string };
-        if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
-        if (Array.isArray(d.cues)) results[firstOfPart] = d.cues;
-        done += d.segmentsReturned ?? part.length;
+        const r = await ask(fd, "Parte");
+        if (!r.res.ok) throw new Error(r.data.error || `HTTP ${r.res.status}`);
+        if (Array.isArray(r.data.cues)) results[firstOfPart] = r.data.cues;
+        done += r.data.segmentsReturned ?? part.length;
       }
       parcels++;
       emit({
@@ -233,6 +272,7 @@ export async function translatePhase(o: RunOptions, cues: Cue[], emit: EmitFn, s
     keys: o.keys,
     context: `Il video s'intitola "${o.title}". Lingua di destinazione: italiano.`,
     onProgress: (d, t) => emit({ stage: "translate", progress: 0.55 + (d / Math.max(1, t)) * 0.1, note: `Traduzione: ${d}/${t} righe` }),
+    onNote: (note) => emit({ stage: "translate", progress: 0.55, note }),
   });
   check(signal);
   const out = cues.map((c, i) => ({ ...c, original: c.original || c.text, text: normalizeForSpeech(texts[i] || c.text) }));
