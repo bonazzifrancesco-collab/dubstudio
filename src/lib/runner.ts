@@ -64,7 +64,7 @@ export function friendlyError(e: unknown): string {
   }
   if (/model_unavailable|no longer available|is not found|NOT_FOUND/i.test(msg)) {
     return (
-      "Il modello AI configurato non è più disponibile (Google ha ritirato gemini-2.5-flash). " +
+      "Il modello AI configurato non è più disponibile (Google ritira periodicamente i modelli). " +
       "Ricarica la pagina con Ctrl+F5: l'app usa ora il modello corrente. Il lavoro già fatto non si ripete." + cause
     );
   }
